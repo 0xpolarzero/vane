@@ -77,6 +77,8 @@ struct VaneSMCContext {
     VaneSMCFanKeySet fans[VANE_MAX_CACHED_FANS];
     int32_t temp_count;
     VaneSMCTempEntry temps[VANE_MAX_CACHED_TEMP_KEYS];
+    int32_t summary_indices[8];
+    int32_t summary_count;
     VaneSMCCachedKey power_pstr;
 };
 
@@ -338,6 +340,27 @@ VaneSMCContext * _Nullable vane_smc_create(void) {
         entry->category = spec->category;
     }
 
+    // Build ultra-fast 5-6 key summary index list once (1 per primary category + CPU peak).
+    bool picked_cat[6] = { false, false, false, false, false, false };
+    bool picked_cpu_peak = false;
+    for (int32_t i = 0; i < ctx->temp_count && ctx->summary_count < 8; i++) {
+        const VaneSMCTempEntry *entry = &ctx->temps[i];
+        int32_t cat = entry->category;
+        if (cat == VANE_THERMAL_CAT_OTHER) continue;
+
+        if (strcmp(entry->key.key_str, "TCMz") == 0) {
+            if (!picked_cpu_peak) {
+                ctx->summary_indices[ctx->summary_count++] = i;
+                picked_cpu_peak = true;
+            }
+            continue;
+        }
+        if (cat >= 0 && cat < 5 && !picked_cat[cat]) {
+            ctx->summary_indices[ctx->summary_count++] = i;
+            picked_cat[cat] = true;
+        }
+    }
+
     // Probe total system power key (PSTR) for desktop fallback / cross-check.
     smc_probe_key(conn, "PSTR", &ctx->power_pstr);
 
@@ -404,6 +427,32 @@ int32_t vane_smc_read_thermals(
     int32_t written = 0;
     for (int32_t i = 0; i < ctx->temp_count && written < max_samples; i++) {
         const VaneSMCTempEntry *entry = &ctx->temps[i];
+        double celsius = 0.0;
+        if (!smc_read_cached(ctx->conn, &entry->key, &celsius)) {
+            continue;
+        }
+        if (celsius <= 5.0 || celsius >= 125.0) {
+            continue;
+        }
+        VaneThermalSensorSample *s = &out_samples[written++];
+        snprintf(s->id, sizeof(s->id), "smc.%s", entry->key.key_str);
+        strlcpy(s->name, entry->label, sizeof(s->name));
+        s->category = entry->category;
+        s->celsius = celsius;
+    }
+    return written;
+}
+
+int32_t vane_smc_read_summary_thermals(
+    VaneSMCContext * _Nonnull ctx,
+    VaneThermalSensorSample * _Nonnull out_samples,
+    int32_t max_samples
+) {
+    if (ctx->summary_count <= 0 || max_samples <= 0) return 0;
+
+    int32_t written = 0;
+    for (int32_t s_idx = 0; s_idx < ctx->summary_count && written < max_samples; s_idx++) {
+        const VaneSMCTempEntry *entry = &ctx->temps[ctx->summary_indices[s_idx]];
         double celsius = 0.0;
         if (!smc_read_cached(ctx->conn, &entry->key, &celsius)) {
             continue;

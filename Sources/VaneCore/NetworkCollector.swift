@@ -17,8 +17,8 @@ internal final class NetworkCollector {
     private var hasBuiltInterfaceKindCache = false
 
     // Lazy CoreWLAN client — NEVER initialized unless `.networkDetails` is requested!
-    // Throttled to ~5s to avoid blocking synchronous `airportd` XPC on every 1 Hz tick.
-    private static let wifiDetailsThrottleNs: UInt64 = 4_800_000_000
+    // Throttled to ~10s and reads only RSSI + transmitRate (skips unused SSID/noise XPCs).
+    private static let wifiDetailsThrottleNs: UInt64 = 9_800_000_000
     private var wifiClient: CWWiFiClient?
     private var cachedWiFiInterfaceName: String?
     private var cachedWiFiInterface: CWInterface?
@@ -272,14 +272,12 @@ internal final class NetworkCollector {
         }
 
         let rssiRaw = iface.rssiValue()
-        let noiseRaw = iface.noiseMeasurement()
         let txRate = iface.transmitRate()
-        let ssid = iface.ssid()
 
         return WiFiDetails(
-            ssid: ssid,
+            ssid: nil,
             rssi: rssiRaw != 0 ? rssiRaw : nil,
-            noise: noiseRaw != 0 ? noiseRaw : nil,
+            noise: nil,
             linkSpeedMbps: txRate > 0 ? txRate : nil
         )
     }

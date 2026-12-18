@@ -48,10 +48,12 @@ public final class TelemetryEngine: @unchecked Sendable {
     private var hasDiskIOBaseline = false
 
     // Internal throttle intervals for high-latency kernel/IPC collectors so 1 Hz active mode
-    // stays well under 1% CPU while preserving smooth live telemetry.
-    private static let fanThrottleNs: UInt64 = 1_800_000_000          // ~2s at 1 Hz
-    private static let smcThermalThrottleNs: UInt64 = 2_800_000_000   // ~3s at 1 Hz
-    private static let hidThermalThrottleNs: UInt64 = 5_500_000_000   // ~6s when SMC covers CPU/GPU
+    // stays well under 1% CPU while preserving crisp, live telemetry.
+    private static let fanThrottleNs: UInt64 = 2_800_000_000               // ~3s at 1 Hz
+    private static let batteryThrottleNs: UInt64 = 1_800_000_000           // ~2s (powerd refresh cadence)
+    private static let summaryThermalThrottleNs: UInt64 = 2_800_000_000    // ~3s for fast 6-key SMC summary
+    private static let fullThermalOverviewThrottleNs: UInt64 = 20_000_000_000 // ~20s for full 60-sensor sweep on Overview
+    private static let fullThermalSensorsThrottleNs: UInt64 = 3_800_000_000   // ~4s when Sensors tab is active
 
     private var fanScratch: [VaneSMCFanReading]
     private var smcThermalScratch: [VaneThermalSensorSample]
@@ -59,8 +61,9 @@ public final class TelemetryEngine: @unchecked Sendable {
     private var cachedSMCReadings: [ThermalSensorReading] = []
     private var cachedHIDReadings: [ThermalSensorReading] = []
     private var lastFanSampleNs: UInt64 = 0
-    private var lastSMCThermalSampleNs: UInt64 = 0
-    private var lastHIDThermalSampleNs: UInt64 = 0
+    private var lastBatterySampleNs: UInt64 = 0
+    private var lastSummaryThermalSampleNs: UInt64 = 0
+    private var lastFullThermalSampleNs: UInt64 = 0
     private var smcProvidesPrimaryDieTemps = false
 
     private var lastSnapshot: TelemetrySnapshot
@@ -193,7 +196,8 @@ public final class TelemetryEngine: @unchecked Sendable {
                 sampleFansLocked()
             }
             if mask.contains(.thermals) {
-                sampleThermalsLocked()
+                let isSensorsTab = mask.contains(.fans) && !mask.contains(.cpuPerCore) && !mask.contains(.diskIO)
+                sampleThermalsLocked(preferFullSweep: isSensorsTab)
             }
             if mask.contains(.battery) {
                 sampleBatteryLocked()
@@ -254,8 +258,9 @@ public final class TelemetryEngine: @unchecked Sendable {
             hasDiskIOBaseline = false
             prevDiskTimestampNs = 0
             lastFanSampleNs = 0
-            lastSMCThermalSampleNs = 0
-            lastHIDThermalSampleNs = 0
+            lastBatterySampleNs = 0
+            lastSummaryThermalSampleNs = 0
+            lastFullThermalSampleNs = 0
             networkCollector.resetDeltas()
             processCollector.resetDeltas()
         }
@@ -271,7 +276,7 @@ public final class TelemetryEngine: @unchecked Sendable {
                 hidThermalCtx = nil
                 attemptedHIDInit = false
                 cachedHIDReadings.removeAll(keepingCapacity: false)
-                lastHIDThermalSampleNs = 0
+                lastFullThermalSampleNs = 0
             }
         }
     }
@@ -609,80 +614,123 @@ public final class TelemetryEngine: @unchecked Sendable {
         lastSnapshot.thermals.fans = fans
     }
 
-    private func sampleThermalsLocked() {
+    private func sampleThermalsLocked(preferFullSweep: Bool) {
         let nowNs = vane_monotonic_time_ns()
 
-        let smcDue = (lastSMCThermalSampleNs == 0) ||
-            (nowNs > lastSMCThermalSampleNs && (nowNs - lastSMCThermalSampleNs) >= Self.smcThermalThrottleNs)
-        let hidInterval = smcProvidesPrimaryDieTemps ? Self.hidThermalThrottleNs : Self.smcThermalThrottleNs
-        let hidDue = (lastHIDThermalSampleNs == 0) ||
-            (nowNs > lastHIDThermalSampleNs && (nowNs - lastHIDThermalSampleNs) >= hidInterval)
+        let summaryDue = (lastSummaryThermalSampleNs == 0) ||
+            (nowNs > lastSummaryThermalSampleNs && (nowNs - lastSummaryThermalSampleNs) >= Self.summaryThermalThrottleNs)
+        let fullInterval = preferFullSweep ? Self.fullThermalSensorsThrottleNs : Self.fullThermalOverviewThrottleNs
+        let fullDue = (lastFullThermalSampleNs == 0) ||
+            (!smcProvidesPrimaryDieTemps && summaryDue) ||
+            (nowNs > lastFullThermalSampleNs && (nowNs - lastFullThermalSampleNs) >= fullInterval)
 
-        // Fast short-circuit between thermal sweeps (zero SMC calls, zero blocking IOHID Mach IPC).
-        if !smcDue && !hidDue && !lastSnapshot.thermals.sensors.isEmpty {
+        // Fast short-circuit between sweeps (zero SMC calls, zero blocking IOHID Mach IPC).
+        if !fullDue && !summaryDue && !lastSnapshot.thermals.sensors.isEmpty {
             return
         }
 
-        if smcDue {
-            var smcList: [ThermalSensorReading] = []
-            var sawCPU = false
-            var sawGPU = false
-            if let smc = smcCtx {
-                let smcCount = smcThermalScratch.withUnsafeMutableBufferPointer { buf -> Int in
-                    guard let base = buf.baseAddress else { return 0 }
-                    return Int(vane_smc_read_thermals(smc, base, Int32(buf.count)))
+        // Ultra-fast Overview / Menu Bar path: read only 5-6 representative SMC summary keys
+        // every ~3s instead of 40 SMC keys + 20 blocking IOHID Mach IPC calls.
+        if !fullDue && summaryDue && smcProvidesPrimaryDieTemps, let smc = smcCtx {
+            let count = smcThermalScratch.withUnsafeMutableBufferPointer { buf -> Int in
+                guard let base = buf.baseAddress else { return 0 }
+                return Int(vane_smc_read_summary_thermals(smc, base, 8))
+            }
+            lastSummaryThermalSampleNs = nowNs
+
+            var hottest = lastSnapshot.thermals.hottestTemperatureCelsius
+            for i in 0..<count {
+                let s = smcThermalScratch[i]
+                let temp = s.celsius
+                guard temp.isFinite && temp > 5.0 && temp < 125.0 else { continue }
+                let id = cStringFromTuple(s.id)
+                let cat = ThermalCategory(rawValue: Int(s.category)) ?? .other
+
+                if hottest == nil || temp > hottest! {
+                    hottest = temp
                 }
-                smcList.reserveCapacity(smcCount)
-                for i in 0..<smcCount {
-                    let s = smcThermalScratch[i]
-                    guard s.celsius.isFinite && s.celsius > 5.0 && s.celsius < 125.0 else { continue }
-                    let cat = ThermalCategory(rawValue: Int(s.category)) ?? .other
-                    if cat == .cpu { sawCPU = true }
-                    if cat == .gpu { sawGPU = true }
-                    smcList.append(
-                        ThermalSensorReading(
-                            id: cStringFromTuple(s.id),
-                            name: cStringFromTuple(s.name),
-                            category: cat,
-                            temperatureCelsius: s.celsius
-                        )
-                    )
+                switch cat {
+                case .cpu:
+                    if id == "smc.TCMz" {
+                        lastSnapshot.thermals.cpuPeakTemperatureCelsius = temp
+                    } else {
+                        lastSnapshot.thermals.cpuTemperatureCelsius = temp
+                    }
+                case .gpu:
+                    lastSnapshot.thermals.gpuTemperatureCelsius = temp
+                case .soc:
+                    lastSnapshot.thermals.socTemperatureCelsius = temp
+                case .storage:
+                    lastSnapshot.thermals.ssdTemperatureCelsius = temp
+                    lastSnapshot.disk.ssdTemperatureCelsius = temp
+                case .battery:
+                    lastSnapshot.thermals.batteryTemperatureCelsius = temp
+                    lastSnapshot.battery.temperatureCelsius = temp
+                case .other:
+                    break
                 }
             }
-            cachedSMCReadings = smcList
-            smcProvidesPrimaryDieTemps = sawCPU && sawGPU
-            lastSMCThermalSampleNs = nowNs
+            lastSnapshot.thermals.hottestTemperatureCelsius = hottest
+            return
         }
 
-        if hidDue {
-            if hidThermalCtx == nil && !attemptedHIDInit {
-                attemptedHIDInit = true
-                hidThermalCtx = vane_hid_thermal_create()
+        // Full SMC + IOHID sweep (runs once at initial sample, every ~4s on Sensors tab, or every ~20s on Overview).
+        var smcList: [ThermalSensorReading] = []
+        var sawCPU = false
+        var sawGPU = false
+        if let smc = smcCtx {
+            let smcCount = smcThermalScratch.withUnsafeMutableBufferPointer { buf -> Int in
+                guard let base = buf.baseAddress else { return 0 }
+                return Int(vane_smc_read_thermals(smc, base, Int32(buf.count)))
             }
-            var hidList: [ThermalSensorReading] = []
-            if let hid = hidThermalCtx {
-                let hidCount = hidThermalScratch.withUnsafeMutableBufferPointer { buf -> Int in
-                    guard let base = buf.baseAddress else { return 0 }
-                    return Int(vane_hid_thermal_read(hid, base, Int32(buf.count)))
-                }
-                hidList.reserveCapacity(hidCount)
-                for i in 0..<hidCount {
-                    let s = hidThermalScratch[i]
-                    guard s.celsius.isFinite && s.celsius > 5.0 && s.celsius < 125.0 else { continue }
-                    let cat = ThermalCategory(rawValue: Int(s.category)) ?? .other
-                    hidList.append(
-                        ThermalSensorReading(
-                            id: cStringFromTuple(s.id),
-                            name: cStringFromTuple(s.name),
-                            category: cat,
-                            temperatureCelsius: s.celsius
-                        )
+            smcList.reserveCapacity(smcCount)
+            for i in 0..<smcCount {
+                let s = smcThermalScratch[i]
+                guard s.celsius.isFinite && s.celsius > 5.0 && s.celsius < 125.0 else { continue }
+                let cat = ThermalCategory(rawValue: Int(s.category)) ?? .other
+                if cat == .cpu { sawCPU = true }
+                if cat == .gpu { sawGPU = true }
+                smcList.append(
+                    ThermalSensorReading(
+                        id: cStringFromTuple(s.id),
+                        name: cStringFromTuple(s.name),
+                        category: cat,
+                        temperatureCelsius: s.celsius
                     )
-                }
+                )
             }
-            cachedHIDReadings = hidList
-            lastHIDThermalSampleNs = nowNs
         }
+        cachedSMCReadings = smcList
+        smcProvidesPrimaryDieTemps = sawCPU && sawGPU
+
+        if hidThermalCtx == nil && !attemptedHIDInit {
+            attemptedHIDInit = true
+            hidThermalCtx = vane_hid_thermal_create()
+        }
+        var hidList: [ThermalSensorReading] = []
+        if let hid = hidThermalCtx {
+            let hidCount = hidThermalScratch.withUnsafeMutableBufferPointer { buf -> Int in
+                guard let base = buf.baseAddress else { return 0 }
+                return Int(vane_hid_thermal_read(hid, base, Int32(buf.count)))
+            }
+            hidList.reserveCapacity(hidCount)
+            for i in 0..<hidCount {
+                let s = hidThermalScratch[i]
+                guard s.celsius.isFinite && s.celsius > 5.0 && s.celsius < 125.0 else { continue }
+                let cat = ThermalCategory(rawValue: Int(s.category)) ?? .other
+                hidList.append(
+                    ThermalSensorReading(
+                        id: cStringFromTuple(s.id),
+                        name: cStringFromTuple(s.name),
+                        category: cat,
+                        temperatureCelsius: s.celsius
+                    )
+                )
+            }
+        }
+        cachedHIDReadings = hidList
+        lastFullThermalSampleNs = nowNs
+        lastSummaryThermalSampleNs = nowNs
 
         var readings: [ThermalSensorReading] = []
         readings.reserveCapacity(cachedSMCReadings.count + cachedHIDReadings.count)
@@ -711,7 +759,6 @@ public final class TelemetryEngine: @unchecked Sendable {
                 if cpuPeak == nil || temp > cpuPeak! {
                     cpuPeak = temp
                 }
-                // Keep hotspot peak key (`TCMz`) in `cpuPeak`, not dragging average up.
                 if r.id != "smc.TCMz" {
                     cpuAvgSum += temp
                     cpuAvgCount &+= 1
@@ -764,6 +811,13 @@ public final class TelemetryEngine: @unchecked Sendable {
     }
 
     private func sampleBatteryLocked() {
+        let nowNs = vane_monotonic_time_ns()
+        if lastBatterySampleNs != 0 && nowNs > lastBatterySampleNs &&
+            (nowNs - lastBatterySampleNs) < Self.batteryThrottleNs {
+            return
+        }
+        lastBatterySampleNs = nowNs
+
         if batteryCtx == nil && !attemptedBatteryInit {
             attemptedBatteryInit = true
             batteryCtx = vane_battery_create()
