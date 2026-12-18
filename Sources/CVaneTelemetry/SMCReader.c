@@ -79,6 +79,7 @@ struct VaneSMCContext {
     VaneSMCTempEntry temps[VANE_MAX_CACHED_TEMP_KEYS];
     int32_t summary_indices[8];
     int32_t summary_count;
+    bool has_primary_die_temps;
     VaneSMCCachedKey power_pstr;
 };
 
@@ -360,6 +361,7 @@ VaneSMCContext * _Nullable vane_smc_create(void) {
             picked_cat[cat] = true;
         }
     }
+    ctx->has_primary_die_temps = picked_cat[VANE_THERMAL_CAT_CPU] && picked_cat[VANE_THERMAL_CAT_GPU];
 
     // Probe total system power key (PSTR) for desktop fallback / cross-check.
     smc_probe_key(conn, "PSTR", &ctx->power_pstr);
@@ -467,6 +469,10 @@ int32_t vane_smc_read_summary_thermals(
         s->celsius = celsius;
     }
     return written;
+}
+
+bool vane_smc_has_primary_die_temps(VaneSMCContext * _Nonnull ctx) {
+    return ctx->has_primary_die_temps;
 }
 
 bool vane_smc_read_system_power(VaneSMCContext * _Nonnull ctx, double * _Nonnull out_watts) {

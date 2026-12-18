@@ -48,6 +48,7 @@ int32_t vane_smc_read_thermals(VaneSMCContext * _Nonnull ctx, VaneThermalSensorS
 /// Ultra-fast summary read of only the ~5-6 representative SMC die/storage/battery keys
 /// (CPU avg, CPU peak, GPU, SoC, SSD, Battery) for 1 Hz Overview and idle menu bar ticks.
 int32_t vane_smc_read_summary_thermals(VaneSMCContext * _Nonnull ctx, VaneThermalSensorSample * _Nonnull out_samples, int32_t max_samples);
+bool vane_smc_has_primary_die_temps(VaneSMCContext * _Nonnull ctx);
 bool vane_smc_read_system_power(VaneSMCContext * _Nonnull ctx, double * _Nonnull out_watts);
 
 // MARK: - IOHID Apple Silicon Thermal Reader (Cached Client + Deduplicated Services)

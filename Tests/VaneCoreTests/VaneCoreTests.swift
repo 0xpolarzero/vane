@@ -227,13 +227,15 @@ final class VaneCoreTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(snap.network.downloadBytesPerSecond, 0.0)
         XCTAssertGreaterThanOrEqual(snap.network.uploadBytesPerSecond, 0.0)
 
-        // Thermals & Fans
-        XCTAssertFalse(snap.thermals.sensors.isEmpty, "Expected real live thermal sensors on Apple Silicon")
-        for sensor in snap.thermals.sensors {
+        // Thermals & Fans (Overview uses fast SMC summary; Sensors tab runs full SMC+IOHID sweep)
+        XCTAssertFalse(snap.thermals.sensors.isEmpty, "Expected live summary thermal sensors on Overview")
+        XCTAssertNotNil(snap.thermals.primaryTemperatureCelsius)
+        let sensorsSnap = engine.sample(mask: .sensorsTab)
+        XCTAssertGreaterThan(sensorsSnap.thermals.sensors.count, 10, "Expected full SMC + IOHID sensor list on .sensorsTab")
+        for sensor in sensorsSnap.thermals.sensors {
             XCTAssertGreaterThan(sensor.temperatureCelsius, 5.0, "Bogus low temp for \(sensor.name)")
             XCTAssertLessThan(sensor.temperatureCelsius, 125.0, "Bogus high temp for \(sensor.name)")
         }
-        XCTAssertNotNil(snap.thermals.primaryTemperatureCelsius)
         if topo.fanCount > 0 {
             XCTAssertEqual(snap.thermals.fans.count, topo.fanCount)
             for fan in snap.thermals.fans {

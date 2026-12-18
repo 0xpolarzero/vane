@@ -52,8 +52,7 @@ public final class TelemetryEngine: @unchecked Sendable {
     private static let fanThrottleNs: UInt64 = 2_800_000_000               // ~3s at 1 Hz
     private static let batteryThrottleNs: UInt64 = 1_800_000_000           // ~2s (powerd refresh cadence)
     private static let summaryThermalThrottleNs: UInt64 = 2_800_000_000    // ~3s for fast 6-key SMC summary
-    private static let fullThermalOverviewThrottleNs: UInt64 = 20_000_000_000 // ~20s for full 60-sensor sweep on Overview
-    private static let fullThermalSensorsThrottleNs: UInt64 = 3_800_000_000   // ~4s when Sensors tab is active
+    private static let fullThermalSensorsThrottleNs: UInt64 = 3_800_000_000 // ~4s when Sensors tab is active
 
     private var fanScratch: [VaneSMCFanReading]
     private var smcThermalScratch: [VaneThermalSensorSample]
@@ -64,7 +63,7 @@ public final class TelemetryEngine: @unchecked Sendable {
     private var lastBatterySampleNs: UInt64 = 0
     private var lastSummaryThermalSampleNs: UInt64 = 0
     private var lastFullThermalSampleNs: UInt64 = 0
-    private var smcProvidesPrimaryDieTemps = false
+    private var smcProvidesPrimaryDieTemps: Bool
 
     private var lastSnapshot: TelemetrySnapshot
     private var historyStore: TelemetryHistory
@@ -84,6 +83,7 @@ public final class TelemetryEngine: @unchecked Sendable {
         let smc = vane_smc_create()
         self.gpuCtx = gpu
         self.smcCtx = smc
+        self.smcProvidesPrimaryDieTemps = smc.map { vane_smc_has_primary_die_temps($0) } ?? false
 
         let detected = HardwareTopologyDetector.detect(gpuContext: gpu, smcContext: smc)
         self.hardwareTopology = detected.topology
@@ -196,7 +196,7 @@ public final class TelemetryEngine: @unchecked Sendable {
                 sampleFansLocked()
             }
             if mask.contains(.thermals) {
-                let isSensorsTab = mask.contains(.fans) && !mask.contains(.cpuPerCore) && !mask.contains(.diskIO)
+                let isSensorsTab = mask.contains(.fans) && mask.contains(.battery) && !mask.contains(.cpuPerCore) && !mask.contains(.diskIO)
                 sampleThermalsLocked(preferFullSweep: isSensorsTab)
             }
             if mask.contains(.battery) {
@@ -276,6 +276,7 @@ public final class TelemetryEngine: @unchecked Sendable {
                 hidThermalCtx = nil
                 attemptedHIDInit = false
                 cachedHIDReadings.removeAll(keepingCapacity: false)
+                cachedSMCReadings.removeAll(keepingCapacity: false)
                 lastFullThermalSampleNs = 0
             }
         }
@@ -619,33 +620,41 @@ public final class TelemetryEngine: @unchecked Sendable {
 
         let summaryDue = (lastSummaryThermalSampleNs == 0) ||
             (nowNs > lastSummaryThermalSampleNs && (nowNs - lastSummaryThermalSampleNs) >= Self.summaryThermalThrottleNs)
-        let fullInterval = preferFullSweep ? Self.fullThermalSensorsThrottleNs : Self.fullThermalOverviewThrottleNs
-        let fullDue = (lastFullThermalSampleNs == 0) ||
-            (!smcProvidesPrimaryDieTemps && summaryDue) ||
-            (nowNs > lastFullThermalSampleNs && (nowNs - lastFullThermalSampleNs) >= fullInterval)
 
-        // Fast short-circuit between sweeps (zero SMC calls, zero blocking IOHID Mach IPC).
-        if !fullDue && !summaryDue && !lastSnapshot.thermals.sensors.isEmpty {
-            return
-        }
-
-        // Ultra-fast Overview / Menu Bar path: read only 5-6 representative SMC summary keys
-        // every ~3s instead of 40 SMC keys + 20 blocking IOHID Mach IPC calls.
-        if !fullDue && summaryDue && smcProvidesPrimaryDieTemps, let smc = smcCtx {
+        // Overview & menu bar fast path: when SMC already supplies primary CPU/GPU/SoC/SSD/Battery
+        // temperatures, read ONLY the 5-6 summary SMC keys every ~3s and NEVER initialize or poll
+        // IOHIDEventSystemClient (~2-3 MB heap + blocking Mach IPC). Full 60-sensor SMC+IOHID sweeps
+        // run strictly on demand for the Sensors tab (or on Macs lacking SMC CPU/GPU die keys).
+        if !preferFullSweep && smcProvidesPrimaryDieTemps {
+            if !summaryDue && !lastSnapshot.thermals.sensors.isEmpty {
+                return
+            }
+            guard let smc = smcCtx else { return }
             let count = smcThermalScratch.withUnsafeMutableBufferPointer { buf -> Int in
                 guard let base = buf.baseAddress else { return 0 }
                 return Int(vane_smc_read_summary_thermals(smc, base, 8))
             }
             lastSummaryThermalSampleNs = nowNs
 
-            var hottest = lastSnapshot.thermals.hottestTemperatureCelsius
+            var summaryReadings: [ThermalSensorReading] = []
+            if lastFullThermalSampleNs == 0 {
+                summaryReadings.reserveCapacity(count)
+            }
+
+            var hottest: Double?
             for i in 0..<count {
                 let s = smcThermalScratch[i]
                 let temp = s.celsius
                 guard temp.isFinite && temp > 5.0 && temp < 125.0 else { continue }
                 let id = cStringFromTuple(s.id)
+                let name = cStringFromTuple(s.name)
                 let cat = ThermalCategory(rawValue: Int(s.category)) ?? .other
 
+                if lastFullThermalSampleNs == 0 {
+                    summaryReadings.append(
+                        ThermalSensorReading(id: id, name: name, category: cat, temperatureCelsius: temp)
+                    )
+                }
                 if hottest == nil || temp > hottest! {
                     hottest = temp
                 }
@@ -670,11 +679,19 @@ public final class TelemetryEngine: @unchecked Sendable {
                     break
                 }
             }
+            if lastFullThermalSampleNs == 0 && !summaryReadings.isEmpty {
+                lastSnapshot.thermals.sensors = summaryReadings
+            }
             lastSnapshot.thermals.hottestTemperatureCelsius = hottest
             return
         }
 
-        // Full SMC + IOHID sweep (runs once at initial sample, every ~4s on Sensors tab, or every ~20s on Overview).
+        // Full SMC + IOHID sweep (Sensors tab or fallback Mac without SMC CPU/GPU die temps).
+        let fullDue = (lastFullThermalSampleNs == 0) ||
+            (nowNs > lastFullThermalSampleNs && (nowNs - lastFullThermalSampleNs) >= Self.fullThermalSensorsThrottleNs)
+        if !fullDue && !lastSnapshot.thermals.sensors.isEmpty {
+            return
+        }
         var smcList: [ThermalSensorReading] = []
         var sawCPU = false
         var sawGPU = false
