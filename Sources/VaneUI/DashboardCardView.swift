@@ -1,0 +1,328 @@
+import AppKit
+import CoreGraphics
+
+// MARK: - Label Helpers
+
+@MainActor
+public enum VaneLabels {
+    public static func make(
+        _ text: String = "",
+        font: NSFont = VaneTheme.labelFont,
+        color: NSColor = VaneTheme.primaryText,
+        alignment: NSTextAlignment = .left,
+        lineBreakMode: NSLineBreakMode = .byTruncatingTail
+    ) -> NSTextField {
+        let field = NSTextField(labelWithString: text)
+        field.font = font
+        field.textColor = color
+        field.alignment = alignment
+        field.lineBreakMode = lineBreakMode
+        field.maximumNumberOfLines = 1
+        field.drawsBackground = false
+        field.isBezeled = false
+        field.isEditable = false
+        field.isSelectable = false
+        field.translatesAutoresizingMaskIntoConstraints = false
+        return field
+    }
+
+    /// Dirty-checked text setter preventing redundant AppKit text layout invalidation.
+    @inline(__always)
+    public static func set(_ field: NSTextField, _ text: String) {
+        if field.stringValue != text {
+            field.stringValue = text
+        }
+    }
+
+    /// Dirty-checked color setter.
+    @inline(__always)
+    public static func setColor(_ field: NSTextField, _ color: NSColor) {
+        if field.textColor !== color {
+            field.textColor = color
+        }
+    }
+
+    /// Creates a crisp tinted SF Symbol icon view.
+    public static func makeSymbol(
+        _ name: String,
+        pointSize: CGFloat = 11.5,
+        weight: NSFont.Weight = .semibold,
+        tint: NSColor = VaneTheme.secondaryText
+    ) -> NSImageView {
+        let iv = NSImageView()
+        iv.translatesAutoresizingMaskIntoConstraints = false
+        iv.imageScaling = .scaleProportionallyDown
+        let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
+        iv.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config)
+        iv.contentTintColor = tint
+        return iv
+    }
+}
+
+// MARK: - PillBadgeView
+
+/// Compact capsule status badge with tinted translucent background and subtle hairline border.
+/// Used for Thermal State, Memory Pressure, 80% Hold, VPN status, SSD Temp, and hardware summary.
+@MainActor
+public final class PillBadgeView: NSView {
+    private let label: NSTextField
+    private var badgeTint: NSColor
+    private var currentText: String = ""
+
+    public init(text: String = "", tint: NSColor = VaneTheme.nominal) {
+        self.badgeTint = tint
+        self.label = VaneLabels.make(text, font: VaneTheme.badgeFont, color: tint, alignment: .center)
+        self.currentText = text
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = VaneTheme.badgeCornerRadius
+        layer?.borderWidth = 0.5
+
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            label.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2)
+        ])
+
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+        applyColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    public func update(text: String, tint: NSColor) {
+        let textChanged = (text != currentText)
+        let tintChanged = (tint !== badgeTint)
+        guard textChanged || tintChanged else { return }
+
+        if textChanged {
+            currentText = text
+            label.stringValue = text
+        }
+        if tintChanged {
+            badgeTint = tint
+            label.textColor = tint
+            applyColors()
+        }
+    }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColors()
+    }
+
+    private func applyColors() {
+        let isDark = VaneTheme.isDark(effectiveAppearance)
+        let bgAlpha: CGFloat = isDark ? 0.16 : 0.12
+        let borderAlpha: CGFloat = isDark ? 0.28 : 0.22
+        layer?.backgroundColor = VaneTheme.resolvedCGColor(
+            badgeTint.withAlphaComponent(bgAlpha),
+            for: effectiveAppearance
+        )
+        layer?.borderColor = VaneTheme.resolvedCGColor(
+            badgeTint.withAlphaComponent(borderAlpha),
+            for: effectiveAppearance
+        )
+    }
+}
+
+// MARK: - VaneGlyphView
+
+/// Custom CoreGraphics precision vector emblem for the Vane window header.
+@MainActor
+public final class VaneGlyphView: NSView {
+    public override var isOpaque: Bool { false }
+
+    public init(size: CGFloat = 20) {
+        super.init(frame: NSRect(x: 0, y: 0, width: size, height: size))
+        translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: size),
+            heightAnchor.constraint(equalToConstant: size)
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    public override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let isDark = VaneTheme.isDark(effectiveAppearance)
+
+        // Rounded squircle tile
+        let corner = rect.width * 0.26
+        let tilePath = CGPath(roundedRect: rect, cornerWidth: corner, cornerHeight: corner, transform: nil)
+        ctx.saveGState()
+        ctx.addPath(tilePath)
+        ctx.clip()
+
+        let topColor = isDark
+            ? NSColor(srgbRed: 0.14, green: 0.20, blue: 0.29, alpha: 1.0).cgColor
+            : NSColor(srgbRed: 0.12, green: 0.18, blue: 0.28, alpha: 1.0).cgColor
+        let botColor = isDark
+            ? NSColor(srgbRed: 0.08, green: 0.11, blue: 0.16, alpha: 1.0).cgColor
+            : NSColor(srgbRed: 0.07, green: 0.11, blue: 0.18, alpha: 1.0).cgColor
+        let cs = CGColorSpaceCreateDeviceRGB()
+        if let grad = CGGradient(colorsSpace: cs, colors: [topColor, botColor] as CFArray, locations: [0, 1]) {
+            ctx.drawLinearGradient(
+                grad,
+                start: CGPoint(x: rect.midX, y: rect.maxY),
+                end: CGPoint(x: rect.midX, y: rect.minY),
+                options: []
+            )
+        }
+
+        // Precision cyan V-vane / gauge needle stroke
+        let w = rect.width
+        let h = rect.height
+        let stroke = CGMutablePath()
+        stroke.move(to: CGPoint(x: rect.minX + w * 0.20, y: rect.minY + h * 0.66))
+        stroke.addLine(to: CGPoint(x: rect.minX + w * 0.44, y: rect.minY + h * 0.28))
+        stroke.addLine(to: CGPoint(x: rect.minX + w * 0.80, y: rect.minY + h * 0.74))
+
+        ctx.setStrokeColor(NSColor(srgbRed: 0.22, green: 0.74, blue: 0.97, alpha: 1.0).cgColor)
+        ctx.setLineWidth(1.85)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        ctx.addPath(stroke)
+        ctx.strokePath()
+
+        // Luminous apex dot
+        ctx.setFillColor(NSColor(srgbRed: 0.30, green: 0.92, blue: 0.78, alpha: 1.0).cgColor)
+        let dotR: CGFloat = 1.6
+        ctx.fillEllipse(in: CGRect(
+            x: rect.minX + w * 0.80 - dotR,
+            y: rect.minY + h * 0.74 - dotR,
+            width: dotR * 2,
+            height: dotR * 2
+        ))
+
+        ctx.restoreGState()
+
+        // Crisp hairline rim
+        ctx.setStrokeColor(NSColor(white: 1.0, alpha: isDark ? 0.18 : 0.12).cgColor)
+        ctx.setLineWidth(0.75)
+        ctx.addPath(tilePath)
+        ctx.strokePath()
+    }
+}
+
+// MARK: - DashboardCardView
+
+/// Reusable Mole-caliber elevated translucent card container with icon/title header,
+/// optional right badge/caption, hairline border, and dynamic Dark/Light appearance updates.
+@MainActor
+public final class DashboardCardView: NSView {
+    public let iconView: NSImageView
+    public let titleLabel: NSTextField
+    public let rightBadge: PillBadgeView
+    public let rightSubtitle: NSTextField
+    public let contentView: NSView
+
+    private let headerStack: NSStackView
+
+    public init(
+        title: String,
+        symbolName: String,
+        accentColor: NSColor,
+        showsBadge: Bool = false
+    ) {
+        self.iconView = VaneLabels.makeSymbol(symbolName, pointSize: 11.5, weight: .semibold, tint: accentColor)
+        self.titleLabel = VaneLabels.make(title, font: VaneTheme.cardTitleFont, color: VaneTheme.secondaryText)
+        self.rightBadge = PillBadgeView(text: "", tint: accentColor)
+        self.rightSubtitle = VaneLabels.make("", font: VaneTheme.captionMediumFont, color: VaneTheme.tertiaryText, alignment: .right)
+        self.contentView = NSView()
+        self.contentView.translatesAutoresizingMaskIntoConstraints = false
+
+        let spacer = NSView()
+        spacer.translatesAutoresizingMaskIntoConstraints = false
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        self.headerStack = NSStackView(views: [iconView, titleLabel, spacer, rightSubtitle, rightBadge])
+        self.headerStack.orientation = .horizontal
+        self.headerStack.alignment = .centerY
+        self.headerStack.spacing = 5
+        self.headerStack.translatesAutoresizingMaskIntoConstraints = false
+
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = VaneTheme.cardCornerRadius
+        layer?.borderWidth = 0.75
+
+        rightBadge.isHidden = !showsBadge
+        rightSubtitle.isHidden = true
+
+        titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        rightSubtitle.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+
+        addSubview(headerStack)
+        addSubview(contentView)
+
+        let pad = VaneTheme.cardInnerPadding
+        NSLayoutConstraint.activate([
+            iconView.widthAnchor.constraint(equalToConstant: 14),
+            iconView.heightAnchor.constraint(equalToConstant: 14),
+
+            headerStack.topAnchor.constraint(equalTo: topAnchor, constant: pad - 2),
+            headerStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: pad),
+            headerStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -pad),
+            headerStack.heightAnchor.constraint(greaterThanOrEqualToConstant: 18),
+
+            contentView.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 6),
+            contentView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: pad),
+            contentView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -pad),
+            contentView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -pad)
+        ])
+
+        applyAppearance()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    public func setBadge(text: String?, tint: NSColor) {
+        if let text, !text.isEmpty {
+            rightBadge.isHidden = false
+            rightBadge.update(text: text, tint: tint)
+        } else {
+            rightBadge.isHidden = true
+        }
+    }
+
+    public func setRightSubtitle(_ text: String?) {
+        if let text, !text.isEmpty {
+            rightSubtitle.isHidden = false
+            VaneLabels.set(rightSubtitle, text)
+        } else {
+            rightSubtitle.isHidden = true
+        }
+    }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearance()
+    }
+
+    private func applyAppearance() {
+        layer?.backgroundColor = VaneTheme.resolvedCGColor(VaneTheme.cardBackground, for: effectiveAppearance)
+        layer?.borderColor = VaneTheme.resolvedCGColor(VaneTheme.cardBorder, for: effectiveAppearance)
+    }
+}
