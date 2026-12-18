@@ -80,7 +80,7 @@ final class RuntimeStateMachineAndRendererTests: XCTestCase {
             idleCadenceSeconds: 3
         )
 
-        // Overview: full dashboard, throttled Bluetooth (~10s), NO processes
+        // Overview: full dashboard, throttled Bluetooth (~15s), NO processes
         let overview = RuntimeStateMachine.computePlan(for: .panelOpen(activeTab: .overview), settings: settings)
         XCTAssertTrue(overview.isTimerActive)
         XCTAssertEqual(overview.intervalSeconds, 1)
@@ -89,7 +89,7 @@ final class RuntimeStateMachineAndRendererTests: XCTestCase {
         XCTAssertFalse(overview.metricMask.contains(.processes))
         XCTAssertFalse(overview.metricMask.contains(.bluetooth))
         XCTAssertFalse(overview.shouldSampleProcesses)
-        XCTAssertEqual(overview.bluetoothRefreshIntervalSeconds, 10.0)
+        XCTAssertEqual(overview.bluetoothRefreshIntervalSeconds, 15.0)
 
         // Processes: `.processes` + lightweight summary metrics for header/menu bar
         let processes = RuntimeStateMachine.computePlan(for: .panelOpen(activeTab: .processes), settings: settings)
@@ -123,12 +123,12 @@ final class RuntimeStateMachineAndRendererTests: XCTestCase {
         XCTAssertTrue(openTx.shouldTriggerImmediateTick)
         XCTAssertFalse(openTx.shouldTeardownPanelUI)
 
-        // Bluetooth due immediately on overview open, then throttled for 10s
+        // Bluetooth due immediately on overview open, then throttled for 15s
         XCTAssertTrue(machine.consumeBluetoothRefreshIfDue(now: 100.0))
-        XCTAssertFalse(machine.consumeBluetoothRefreshIfDue(now: 105.0))
-        XCTAssertTrue(machine.consumeBluetoothRefreshIfDue(now: 110.0))
+        XCTAssertFalse(machine.consumeBluetoothRefreshIfDue(now: 110.0))
+        XCTAssertTrue(machine.consumeBluetoothRefreshIfDue(now: 115.0))
 
-        // Switch to Processes, then back to Sensors -> releases process buffers
+        // Switch to Processes, then Sensors -> releases process buffers; leaving Sensors -> releases IOHID buffers
         let toProc = machine.selectTab(.processes)
         XCTAssertTrue(toProc.shouldTriggerImmediateTick)
         XCTAssertFalse(toProc.shouldReleaseTransientBuffers)
@@ -137,6 +137,10 @@ final class RuntimeStateMachineAndRendererTests: XCTestCase {
         let toSensors = machine.selectTab(.sensors)
         XCTAssertTrue(toSensors.shouldReleaseTransientBuffers)
         XCTAssertEqual(toSensors.newState, .panelOpen(activeTab: .sensors))
+
+        let backToOverview = machine.selectTab(.overview)
+        XCTAssertTrue(backToOverview.shouldReleaseTransientBuffers)
+        XCTAssertEqual(backToOverview.newState, .panelOpen(activeTab: .overview))
 
         // Close unpinned panel -> teardown UI + release transient buffers + drop to menubarOnly
         let closeTx = machine.closePanel()

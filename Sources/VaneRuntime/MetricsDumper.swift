@@ -11,7 +11,8 @@ public enum MetricsDumper {
         _ = engine.sampleProcesses(sortBy: .cpu, limit: 15, filter: "")
         Thread.sleep(forTimeInterval: 0.25)
 
-        let snapshot = engine.sample(mask: .overviewDashboard)
+        _ = engine.sample(mask: .overviewDashboard)
+        let snapshot = engine.sample(mask: .sensorsTab)
         let bluetooth = engine.sampleBluetooth()
         let processes = engine.sampleProcesses(sortBy: .cpu, limit: 10, filter: "")
         let topo = engine.hardwareTopology

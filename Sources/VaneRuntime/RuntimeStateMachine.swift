@@ -79,7 +79,7 @@ public struct RuntimeTransitionResult: Sendable, Equatable {
 public struct RuntimeStateMachine: Sendable {
     public static let idleLeewayMilliseconds = 500
     public static let activeLeewayMilliseconds = 100
-    public static let overviewBluetoothIntervalSeconds: TimeInterval = 10.0
+    public static let overviewBluetoothIntervalSeconds: TimeInterval = 15.0
 
     public private(set) var state: RuntimeState
     public private(set) var settings: VaneSettings
@@ -236,7 +236,8 @@ public struct RuntimeStateMachine: Sendable {
             )
         }
 
-        let leavingProcesses = (currentTab == .processes && tab != .processes)
+        let leavingTransientTab = (currentTab == .processes && tab != .processes)
+            || (currentTab == .sensors && tab != .sensors)
         state = .panelOpen(activeTab: tab)
         stateBeforeSleep = state
         if tab == .overview {
@@ -250,7 +251,7 @@ public struct RuntimeStateMachine: Sendable {
             shouldTriggerImmediateTick: plan.isTimerActive,
             shouldResetDeltas: false,
             shouldTeardownPanelUI: false,
-            shouldReleaseTransientBuffers: leavingProcesses,
+            shouldReleaseTransientBuffers: leavingTransientTab,
             shouldCloseUnpinnedPanel: false
         )
     }

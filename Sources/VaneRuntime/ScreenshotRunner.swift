@@ -61,6 +61,10 @@ public enum ScreenshotRunner {
                 }
             }
 
+            // Trigger one `.sensorsTab` full IOHID+SMC sweep so Sensors screenshots display all 60+ sensors
+            // while preserving all Overview CPU/GPU/Memory/Disk/Network readings in `latestSnapshot`.
+            latestSnapshot = engine.sample(mask: .sensorsTab)
+
             let latestHistory = engine.history
             let snapshotCopy = latestSnapshot
             let processesCopy = latestProcesses
