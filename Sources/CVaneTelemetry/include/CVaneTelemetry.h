@@ -10,7 +10,7 @@
 extern "C" {
 #endif
 
-// MARK: - AppleSMC Reader (Read-Only, Cached io_connect_t)
+// MARK: - AppleSMC Reader (Read-Only, Cached io_connect_t + Cached Key Metadata)
 
 typedef struct VaneSMCContext VaneSMCContext;
 
@@ -23,20 +23,33 @@ typedef struct {
     bool valid;
 } VaneSMCFanReading;
 
+typedef enum {
+    VANE_THERMAL_CAT_CPU = 0,
+    VANE_THERMAL_CAT_GPU = 1,
+    VANE_THERMAL_CAT_SOC = 2,
+    VANE_THERMAL_CAT_STORAGE = 3,
+    VANE_THERMAL_CAT_BATTERY = 4,
+    VANE_THERMAL_CAT_OTHER = 5
+} VaneThermalCategoryCode;
+
+typedef struct {
+    char id[48];
+    char name[96];
+    int32_t category;
+    double celsius;
+} VaneThermalSensorSample;
+
 VaneSMCContext * _Nullable vane_smc_create(void);
 void vane_smc_destroy(VaneSMCContext * _Nullable ctx);
 int32_t vane_smc_fan_count(VaneSMCContext * _Nonnull ctx);
 bool vane_smc_read_key_double(VaneSMCContext * _Nonnull ctx, const char * _Nonnull key, double * _Nonnull out_value);
 int32_t vane_smc_read_fans(VaneSMCContext * _Nonnull ctx, VaneSMCFanReading * _Nonnull out_fans, int32_t max_fans);
+int32_t vane_smc_read_thermals(VaneSMCContext * _Nonnull ctx, VaneThermalSensorSample * _Nonnull out_samples, int32_t max_samples);
+bool vane_smc_read_system_power(VaneSMCContext * _Nonnull ctx, double * _Nonnull out_watts);
 
-// MARK: - IOHID Apple Silicon Thermal Reader (Cached Client + Services)
+// MARK: - IOHID Apple Silicon Thermal Reader (Cached Client + Deduplicated Services)
 
 typedef struct VaneHIDThermalContext VaneHIDThermalContext;
-
-typedef struct {
-    char name[96];
-    double celsius;
-} VaneThermalSensorSample;
 
 VaneHIDThermalContext * _Nullable vane_hid_thermal_create(void);
 void vane_hid_thermal_destroy(VaneHIDThermalContext * _Nullable ctx);
@@ -104,7 +117,7 @@ typedef struct {
     int32_t cycle_count;
     bool has_temperature;
     double temperature_celsius;
-    int32_t time_remaining_minutes;
+    int32_t time_remaining_minutes; // -1 if invalid/calculating
     double voltage_volts;
     double amperage_amps;
 } VaneBatterySample;
@@ -131,7 +144,7 @@ int32_t vane_bluetooth_read_devices(
     int32_t max_devices
 );
 
-// MARK: - Low-Level Mach / Process Helpers
+// MARK: - Low-Level Mach / Topology / Process Helpers
 
 typedef struct {
     uint64_t user;
@@ -141,8 +154,14 @@ typedef struct {
     bool valid;
 } VaneCPUTicks;
 
+/// Reads CPU core cluster types ('P' -> 1, 'E' -> 0) from IOPlatformDevice once at startup.
+/// Returns the number of cores written into `out_is_performance`, or 0 if unavailable.
+int32_t vane_read_cpu_cluster_map(uint8_t * _Nonnull out_is_performance, int32_t max_cores);
+
 bool vane_read_cpu_summary_ticks(VaneCPUTicks * _Nonnull out_ticks);
 int32_t vane_read_cpu_per_core_ticks(VaneCPUTicks * _Nonnull out_cores, int32_t max_cores);
+double vane_read_uptime_seconds(void);
+uint64_t vane_monotonic_time_ns(void);
 
 typedef struct {
     uint64_t total_bytes;
