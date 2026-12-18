@@ -127,9 +127,21 @@ public final class VaneRuntimeController {
         if options.openPanelOnLaunch {
             openFloatingPanelForLaunch()
         } else {
-            // Prime one immediate lightweight idle tick so the menu bar shows real metrics right away.
-            let plan = sharedState.withLock { $0.stateMachine.currentPlan }
-            applyTimerPlan(plan, fireImmediately: true)
+            let (plan, style, isDark) = sharedState.withLock { state in
+                (state.stateMachine.currentPlan, state.stateMachine.settings.menuBarStyle, state.isDarkAppearance)
+            }
+            if plan.isTimerActive {
+                // Prime one immediate lightweight idle tick so the menu bar shows real metrics right away.
+                applyTimerPlan(plan, fireImmediately: true)
+            } else {
+                statusItemController.apply(MenuBarRenderState(
+                    text: "",
+                    bars: [],
+                    style: style,
+                    isDarkAppearance: isDark,
+                    showsFallbackGlyph: true
+                ))
+            }
         }
     }
 

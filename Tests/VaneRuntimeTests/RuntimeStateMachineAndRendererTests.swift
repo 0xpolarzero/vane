@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import VaneCore
 import XCTest
@@ -401,5 +402,48 @@ final class RuntimeStateMachineAndRendererTests: XCTestCase {
         XCTAssertNotNil(object["thermals"])
         XCTAssertNotNil(object["battery"])
         XCTAssertNotNil(object["topProcesses"])
+    }
+
+    func testMenuBarBitmapRendererDrawsAllStylesCrispRetina() {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 12.0, weight: .medium)
+        let bitmapRenderer = MenuBarBitmapRenderer(font: font)
+        let renderer = MenuBarRenderer()
+        let snap = makeSampleSnapshot()
+
+        let styles: [MenuBarDisplayStyle] = [.minimal, .compactText, .microBars]
+        for style in styles {
+            let settings = VaneSettings(
+                showCPU: true,
+                showMemory: true,
+                showTemperature: true,
+                showNetwork: style == .compactText,
+                menuBarStyle: style
+            )
+            for isDark in [true, false] {
+                let state = renderer.computeState(snapshot: snap, settings: settings, isDarkAppearance: isDark)
+                let width = bitmapRenderer.measureContentWidth(for: state)
+                XCTAssertGreaterThan(width, 20.0)
+                let bucket = StatusItemLengthCalculator.nextLength(
+                    neededWidth: width + StatusItemLengthCalculator.horizontalPadding,
+                    currentLength: 0
+                )
+                let image = bitmapRenderer.renderImage(state: state, widthPt: bucket, heightPt: 22.0, scale: 2.0)
+                XCTAssertNotNil(image)
+                XCTAssertEqual(image?.width, Int((bucket * 2.0).rounded(.up)))
+                XCTAssertEqual(image?.height, 44)
+            }
+        }
+
+        let fallback = MenuBarRenderState(
+            text: "",
+            bars: [],
+            style: .minimal,
+            isDarkAppearance: true,
+            showsFallbackGlyph: true
+        )
+        let fallbackImg = bitmapRenderer.renderImage(state: fallback, widthPt: 30.0, heightPt: 22.0, scale: 2.0)
+        XCTAssertNotNil(fallbackImg)
+        XCTAssertEqual(fallbackImg?.width, 60)
+        XCTAssertEqual(fallbackImg?.height, 44)
     }
 }

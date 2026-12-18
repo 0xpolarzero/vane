@@ -77,6 +77,33 @@ final class SelfContainedRuntimeTests: XCTestCase {
         XCTAssertEqual(glyph?.isTemplate, true)
     }
 
+    func testStatusItemLengthBucketHysteresisPreventsResizeThrash() {
+        // Initial sizing rounds up into 10pt bucket with growth headroom.
+        let initial = StatusItemLengthCalculator.nextLength(neededWidth: 132.0, currentLength: 0)
+        XCTAssertEqual(initial, 140.0)
+        XCTAssertGreaterThan(initial, 0) // Never NSStatusItem.variableLength (-1)
+
+        // Small digit width fluctuation (e.g., 12% -> 8%, ~7pt narrower) stays inside hysteresis band!
+        let slightlyNarrower = StatusItemLengthCalculator.nextLength(neededWidth: 125.0, currentLength: initial)
+        XCTAssertEqual(slightlyNarrower, 140.0)
+
+        // Small increase still within bucket does not resize!
+        let slightlyWider = StatusItemLengthCalculator.nextLength(neededWidth: 139.0, currentLength: initial)
+        XCTAssertEqual(slightlyWider, 140.0)
+
+        // Crossing above bucket grows cleanly to next bucket.
+        let grew = StatusItemLengthCalculator.nextLength(neededWidth: 142.0, currentLength: initial)
+        XCTAssertEqual(grew, 150.0)
+
+        // Large drop (e.g., disabling a menu bar metric) shrinks cleanly.
+        let shrunk = StatusItemLengthCalculator.nextLength(neededWidth: 68.0, currentLength: grew)
+        XCTAssertEqual(shrunk, 80.0)
+
+        // Minimum width clamps cleanly for glyph-only mode.
+        let minLen = StatusItemLengthCalculator.nextLength(neededWidth: 14.0, currentLength: 0)
+        XCTAssertEqual(minLen, 30.0)
+    }
+
     // MARK: - LaunchOptions
 
     func testLaunchOptionsParsing() {
