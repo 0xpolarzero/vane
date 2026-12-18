@@ -150,6 +150,38 @@ final class VaneCoreTests: XCTestCase {
         print(String(format: "[Benchmark] .cpuSummary = %.2f us/tick | [.cpuSummary, .memory] = %.2f us/tick", avgCPUOnlyUs, avgIdleUs))
         XCTAssertLessThan(avgCPUOnlyUs, 100.0, ".cpuSummary hot path must be < 100 us/tick")
         XCTAssertLessThan(avgIdleUs, 250.0, "default idle [.cpuSummary, .memory] must be < 250 us/tick")
+
+        // Verify throttled `.overviewDashboard` intermediate ticks avoid blocking IOHID/SMC/CoreWLAN IPC
+        _ = engine.sample(mask: .overviewDashboard) // prime caches
+        let overviewIterations = 50
+        let t4 = DispatchTime.now().uptimeNanoseconds
+        for _ in 0..<overviewIterations {
+            _ = engine.sample(mask: .overviewDashboard)
+        }
+        let t5 = DispatchTime.now().uptimeNanoseconds
+        let avgOverviewThrottledUs = Double(t5 - t4) / Double(overviewIterations) / 1_000.0
+        print(String(format: "[Benchmark] throttled .overviewDashboard = %.2f us/tick", avgOverviewThrottledUs))
+        XCTAssertLessThan(avgOverviewThrottledUs, 1500.0, "throttled .overviewDashboard tick must be < 1.5 ms")
+    }
+
+    func testImmediateOverviewSampleNonZeroCPU() {
+        // Simulates `--dump-metrics`: immediate single `sample(mask: .overviewDashboard)` right after `init()`.
+        let engine = TelemetryEngine()
+        let snap = engine.sample(mask: .overviewDashboard)
+        let perCoreMean = (snap.cpu.performanceCoreUsages + snap.cpu.efficiencyCoreUsages)
+        if !perCoreMean.isEmpty {
+            let avg = perCoreMean.reduce(0, +) / Double(perCoreMean.count)
+            if avg > 0.1 {
+                XCTAssertGreaterThan(
+                    snap.cpu.totalUsagePercent,
+                    0.0,
+                    "Summary CPU % must not report 0.0% when per-core usage is non-zero (\(avg)%)"
+                )
+            }
+        }
+        XCTAssertFalse(snap.thermals.sensors.isEmpty)
+        XCTAssertGreaterThan(snap.memory.usedBytes, 0)
+        print(String(format: "[Immediate Sample] CPU=%.1f%% (P=%.1f%% E=%.1f%%) Sensors=%d Fans=%d", snap.cpu.totalUsagePercent, snap.cpu.performanceCoreAverage, snap.cpu.efficiencyCoreAverage, snap.thermals.sensors.count, snap.thermals.fans.count))
     }
 
     func testLiveOverviewDashboardReadings() {

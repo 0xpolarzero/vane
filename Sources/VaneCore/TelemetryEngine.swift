@@ -47,14 +47,36 @@ public final class TelemetryEngine: @unchecked Sendable {
     private var prevDiskTimestampNs: UInt64 = 0
     private var hasDiskIOBaseline = false
 
+    // Internal throttle intervals for high-latency kernel/IPC collectors so 1 Hz active mode
+    // stays well under 1% CPU while preserving smooth live telemetry.
+    private static let fanThrottleNs: UInt64 = 1_800_000_000          // ~2s at 1 Hz
+    private static let smcThermalThrottleNs: UInt64 = 2_800_000_000   // ~3s at 1 Hz
+    private static let hidThermalThrottleNs: UInt64 = 5_500_000_000   // ~6s when SMC covers CPU/GPU
+
     private var fanScratch: [VaneSMCFanReading]
     private var smcThermalScratch: [VaneThermalSensorSample]
     private var hidThermalScratch: [VaneThermalSensorSample]
+    private var cachedSMCReadings: [ThermalSensorReading] = []
+    private var cachedHIDReadings: [ThermalSensorReading] = []
+    private var lastFanSampleNs: UInt64 = 0
+    private var lastSMCThermalSampleNs: UInt64 = 0
+    private var lastHIDThermalSampleNs: UInt64 = 0
+    private var smcProvidesPrimaryDieTemps = false
 
     private var lastSnapshot: TelemetrySnapshot
     private var historyStore: TelemetryHistory
 
     public init() {
+        // Capture CPU tick baselines FIRST (before SMC/GPU probing takes ~10ms) so even an
+        // immediate first `sample(mask:)` call observes a real non-zero scheduler window.
+        var initialSummary = VaneCPUTicks()
+        let gotInitialSummary = vane_read_cpu_summary_ticks(&initialSummary)
+        var earlyPerCore = Array(repeating: VaneCPUTicks(), count: 64)
+        let earlyCoreCount = earlyPerCore.withUnsafeMutableBufferPointer { buf -> Int in
+            guard let base = buf.baseAddress else { return 0 }
+            return Int(vane_read_cpu_per_core_ticks(base, Int32(buf.count)))
+        }
+
         let gpu = vane_gpu_create()
         let smc = vane_smc_create()
         self.gpuCtx = gpu
@@ -68,7 +90,18 @@ public final class TelemetryEngine: @unchecked Sendable {
         let pCount = max(0, detected.topology.performanceCoreCount)
         let eCount = max(0, detected.topology.efficiencyCoreCount)
 
-        self.prevPerCoreTicks = Array(repeating: VaneCPUTicks(), count: totalCores)
+        var initialPerCore = Array(repeating: VaneCPUTicks(), count: totalCores)
+        if earlyCoreCount > 0 {
+            let copyCount = min(totalCores, earlyCoreCount)
+            for i in 0..<copyCount {
+                initialPerCore[i] = earlyPerCore[i]
+            }
+        }
+
+        self.prevSummaryTicks = initialSummary
+        self.hasSummaryBaseline = gotInitialSummary
+        self.prevPerCoreTicks = initialPerCore
+        self.hasPerCoreBaseline = earlyCoreCount > 0
         self.perCoreScratch = Array(repeating: VaneCPUTicks(), count: totalCores)
         self.pCoreScratch = Array(repeating: 0.0, count: pCount)
         self.eCoreScratch = Array(repeating: 0.0, count: eCount)
@@ -85,21 +118,6 @@ public final class TelemetryEngine: @unchecked Sendable {
             )
         )
         self.historyStore = TelemetryHistory(capacity: TelemetryHistory.defaultCapacity)
-
-        // Capture lightweight CPU tick baselines at startup (~15 us one-time) so the very
-        // first sample immediately yields real non-zero CPU & per-core readings.
-        var initialSummary = VaneCPUTicks()
-        if vane_read_cpu_summary_ticks(&initialSummary) {
-            self.prevSummaryTicks = initialSummary
-            self.hasSummaryBaseline = true
-        }
-        let coreCount = self.prevPerCoreTicks.withUnsafeMutableBufferPointer { buf -> Int32 in
-            guard let base = buf.baseAddress else { return 0 }
-            return vane_read_cpu_per_core_ticks(base, Int32(buf.count))
-        }
-        if coreCount > 0 {
-            self.hasPerCoreBaseline = true
-        }
 
         // Kernel-event-driven memory pressure observer (0 idle wakeups).
         let source = DispatchSource.makeMemoryPressureSource(
@@ -147,11 +165,14 @@ public final class TelemetryEngine: @unchecked Sendable {
                 return lastSnapshot
             }
 
-            if mask.contains(.cpuSummary) {
-                sampleCPUSummaryLocked()
-            }
+            // Sample per-core BEFORE summary when both are requested so coarse HOST_CPU_LOAD_INFO
+            // ticks can fall back to exact summed per-core deltas without reporting 0.0%.
+            var perCoreDeltaTotals: (user: UInt64, system: UInt64, idle: UInt64, nice: UInt64)?
             if mask.contains(.cpuPerCore) {
-                sampleCPUPerCoreLocked()
+                perCoreDeltaTotals = sampleCPUPerCoreLocked()
+            }
+            if mask.contains(.cpuSummary) {
+                sampleCPUSummaryLocked(fallbackPerCoreDeltas: perCoreDeltaTotals)
             }
             if mask.contains(.gpu) {
                 sampleGPULocked()
@@ -232,6 +253,9 @@ public final class TelemetryEngine: @unchecked Sendable {
 
             hasDiskIOBaseline = false
             prevDiskTimestampNs = 0
+            lastFanSampleNs = 0
+            lastSMCThermalSampleNs = 0
+            lastHIDThermalSampleNs = 0
             networkCollector.resetDeltas()
             processCollector.resetDeltas()
         }
@@ -246,6 +270,8 @@ public final class TelemetryEngine: @unchecked Sendable {
                 vane_hid_thermal_destroy(hid)
                 hidThermalCtx = nil
                 attemptedHIDInit = false
+                cachedHIDReadings.removeAll(keepingCapacity: false)
+                lastHIDThermalSampleNs = 0
             }
         }
     }
@@ -280,7 +306,9 @@ public final class TelemetryEngine: @unchecked Sendable {
 
     // MARK: - Private Locked Collectors
 
-    private func sampleCPUSummaryLocked() {
+    private func sampleCPUSummaryLocked(
+        fallbackPerCoreDeltas: (user: UInt64, system: UInt64, idle: UInt64, nice: UInt64)?
+    ) {
         var curr = VaneCPUTicks()
         guard vane_read_cpu_summary_ticks(&curr) else { return }
 
@@ -290,6 +318,7 @@ public final class TelemetryEngine: @unchecked Sendable {
         var nicePct = lastSnapshot.cpu.nicePercent
         var totalPct = lastSnapshot.cpu.totalUsagePercent
 
+        var computedFromSummary = false
         if hasSummaryBaseline {
             let dUser = curr.user >= prevSummaryTicks.user ? (curr.user - prevSummaryTicks.user) : 0
             let dSys = curr.system >= prevSummaryTicks.system ? (curr.system - prevSummaryTicks.system) : 0
@@ -304,6 +333,21 @@ public final class TelemetryEngine: @unchecked Sendable {
                 idlePct = Double(dIdle) * inv
                 nicePct = Double(dNice) * inv
                 totalPct = min(100.0, max(0.0, Double(dUser &+ dSys &+ dNice) * inv))
+                computedFromSummary = true
+            }
+        }
+
+        // On macOS 27, HOST_CPU_LOAD_INFO can update more coarsely than PROCESSOR_CPU_LOAD_INFO.
+        // If summary delta ticks were 0 on a short tick, derive exact summary from summed per-core deltas.
+        if !computedFromSummary, let fb = fallbackPerCoreDeltas {
+            let totalTicks = fb.user &+ fb.system &+ fb.idle &+ fb.nice
+            if totalTicks > 0 {
+                let inv = 100.0 / Double(totalTicks)
+                userPct = Double(fb.user) * inv
+                sysPct = Double(fb.system) * inv
+                idlePct = Double(fb.idle) * inv
+                nicePct = Double(fb.nice) * inv
+                totalPct = min(100.0, max(0.0, Double(fb.user &+ fb.system &+ fb.nice) * inv))
             }
         }
 
@@ -341,12 +385,17 @@ public final class TelemetryEngine: @unchecked Sendable {
         historyStore.cpuUsage.append(Float(totalPct))
     }
 
-    private func sampleCPUPerCoreLocked() {
+    private func sampleCPUPerCoreLocked() -> (user: UInt64, system: UInt64, idle: UInt64, nice: UInt64)? {
         let count = perCoreScratch.withUnsafeMutableBufferPointer { buf -> Int in
             guard let base = buf.baseAddress else { return 0 }
             return Int(vane_read_cpu_per_core_ticks(base, Int32(buf.count)))
         }
-        guard count > 0 else { return }
+        guard count > 0 else { return nil }
+
+        var sumUser: UInt64 = 0
+        var sumSys: UInt64 = 0
+        var sumIdle: UInt64 = 0
+        var sumNice: UInt64 = 0
 
         if hasPerCoreBaseline {
             var pIdx = 0
@@ -363,6 +412,12 @@ public final class TelemetryEngine: @unchecked Sendable {
                 let dIdle = curr.idle >= prev.idle ? (curr.idle - prev.idle) : 0
                 let dNice = curr.nice >= prev.nice ? (curr.nice - prev.nice) : 0
                 let total = dUser &+ dSys &+ dIdle &+ dNice
+
+                sumUser &+= dUser
+                sumSys &+= dSys
+                sumIdle &+= dIdle
+                sumNice &+= dNice
+
                 let usage = total > 0
                     ? min(100.0, max(0.0, Double(dUser &+ dSys &+ dNice) / Double(total) * 100.0))
                     : 0.0
@@ -393,6 +448,8 @@ public final class TelemetryEngine: @unchecked Sendable {
             prevPerCoreTicks[i] = perCoreScratch[i]
         }
         hasPerCoreBaseline = true
+
+        return (sumUser, sumSys, sumIdle, sumNice)
     }
 
     private func sampleGPULocked() {
@@ -516,10 +573,18 @@ public final class TelemetryEngine: @unchecked Sendable {
             lastSnapshot.thermals.fans = []
             return
         }
+        let nowNs = vane_monotonic_time_ns()
+        if lastFanSampleNs != 0 && nowNs > lastFanSampleNs &&
+            (nowNs - lastFanSampleNs) < Self.fanThrottleNs {
+            return
+        }
+
         let count = fanScratch.withUnsafeMutableBufferPointer { buf -> Int in
             guard let base = buf.baseAddress else { return 0 }
             return Int(vane_smc_read_fans(smc, base, Int32(buf.count)))
         }
+        lastFanSampleNs = nowNs
+
         guard count > 0 else {
             lastSnapshot.thermals.fans = []
             return
@@ -545,13 +610,84 @@ public final class TelemetryEngine: @unchecked Sendable {
     }
 
     private func sampleThermalsLocked() {
-        if hidThermalCtx == nil && !attemptedHIDInit {
-            attemptedHIDInit = true
-            hidThermalCtx = vane_hid_thermal_create()
+        let nowNs = vane_monotonic_time_ns()
+
+        let smcDue = (lastSMCThermalSampleNs == 0) ||
+            (nowNs > lastSMCThermalSampleNs && (nowNs - lastSMCThermalSampleNs) >= Self.smcThermalThrottleNs)
+        let hidInterval = smcProvidesPrimaryDieTemps ? Self.hidThermalThrottleNs : Self.smcThermalThrottleNs
+        let hidDue = (lastHIDThermalSampleNs == 0) ||
+            (nowNs > lastHIDThermalSampleNs && (nowNs - lastHIDThermalSampleNs) >= hidInterval)
+
+        // Fast short-circuit between thermal sweeps (zero SMC calls, zero blocking IOHID Mach IPC).
+        if !smcDue && !hidDue && !lastSnapshot.thermals.sensors.isEmpty {
+            return
+        }
+
+        if smcDue {
+            var smcList: [ThermalSensorReading] = []
+            var sawCPU = false
+            var sawGPU = false
+            if let smc = smcCtx {
+                let smcCount = smcThermalScratch.withUnsafeMutableBufferPointer { buf -> Int in
+                    guard let base = buf.baseAddress else { return 0 }
+                    return Int(vane_smc_read_thermals(smc, base, Int32(buf.count)))
+                }
+                smcList.reserveCapacity(smcCount)
+                for i in 0..<smcCount {
+                    let s = smcThermalScratch[i]
+                    guard s.celsius.isFinite && s.celsius > 5.0 && s.celsius < 125.0 else { continue }
+                    let cat = ThermalCategory(rawValue: Int(s.category)) ?? .other
+                    if cat == .cpu { sawCPU = true }
+                    if cat == .gpu { sawGPU = true }
+                    smcList.append(
+                        ThermalSensorReading(
+                            id: cStringFromTuple(s.id),
+                            name: cStringFromTuple(s.name),
+                            category: cat,
+                            temperatureCelsius: s.celsius
+                        )
+                    )
+                }
+            }
+            cachedSMCReadings = smcList
+            smcProvidesPrimaryDieTemps = sawCPU && sawGPU
+            lastSMCThermalSampleNs = nowNs
+        }
+
+        if hidDue {
+            if hidThermalCtx == nil && !attemptedHIDInit {
+                attemptedHIDInit = true
+                hidThermalCtx = vane_hid_thermal_create()
+            }
+            var hidList: [ThermalSensorReading] = []
+            if let hid = hidThermalCtx {
+                let hidCount = hidThermalScratch.withUnsafeMutableBufferPointer { buf -> Int in
+                    guard let base = buf.baseAddress else { return 0 }
+                    return Int(vane_hid_thermal_read(hid, base, Int32(buf.count)))
+                }
+                hidList.reserveCapacity(hidCount)
+                for i in 0..<hidCount {
+                    let s = hidThermalScratch[i]
+                    guard s.celsius.isFinite && s.celsius > 5.0 && s.celsius < 125.0 else { continue }
+                    let cat = ThermalCategory(rawValue: Int(s.category)) ?? .other
+                    hidList.append(
+                        ThermalSensorReading(
+                            id: cStringFromTuple(s.id),
+                            name: cStringFromTuple(s.name),
+                            category: cat,
+                            temperatureCelsius: s.celsius
+                        )
+                    )
+                }
+            }
+            cachedHIDReadings = hidList
+            lastHIDThermalSampleNs = nowNs
         }
 
         var readings: [ThermalSensorReading] = []
-        readings.reserveCapacity(64)
+        readings.reserveCapacity(cachedSMCReadings.count + cachedHIDReadings.count)
+        readings.append(contentsOf: cachedSMCReadings)
+        readings.append(contentsOf: cachedHIDReadings)
 
         var cpuAvgSum = 0.0
         var cpuAvgCount = 0
@@ -565,29 +701,18 @@ public final class TelemetryEngine: @unchecked Sendable {
         var batteryCount = 0
         var hottest: Double?
 
-        func ingest(_ sample: VaneThermalSensorSample) {
-            let temp = sample.celsius
-            guard temp.isFinite && temp > 5.0 && temp < 125.0 else { return }
-
-            let id = cStringFromTuple(sample.id)
-            let name = cStringFromTuple(sample.name)
-            let cat = ThermalCategory(rawValue: Int(sample.category)) ?? .other
-
-            readings.append(
-                ThermalSensorReading(id: id, name: name, category: cat, temperatureCelsius: temp)
-            )
-
+        for r in readings {
+            let temp = r.temperatureCelsius
             if hottest == nil || temp > hottest! {
                 hottest = temp
             }
-
-            switch cat {
+            switch r.category {
             case .cpu:
                 if cpuPeak == nil || temp > cpuPeak! {
                     cpuPeak = temp
                 }
                 // Keep hotspot peak key (`TCMz`) in `cpuPeak`, not dragging average up.
-                if id != "smc.TCMz" {
+                if r.id != "smc.TCMz" {
                     cpuAvgSum += temp
                     cpuAvgCount &+= 1
                 }
@@ -606,26 +731,6 @@ public final class TelemetryEngine: @unchecked Sendable {
                 batteryCount &+= 1
             case .other:
                 break
-            }
-        }
-
-        if let smc = smcCtx {
-            let smcCount = smcThermalScratch.withUnsafeMutableBufferPointer { buf -> Int in
-                guard let base = buf.baseAddress else { return 0 }
-                return Int(vane_smc_read_thermals(smc, base, Int32(buf.count)))
-            }
-            for i in 0..<smcCount {
-                ingest(smcThermalScratch[i])
-            }
-        }
-
-        if let hid = hidThermalCtx {
-            let hidCount = hidThermalScratch.withUnsafeMutableBufferPointer { buf -> Int in
-                guard let base = buf.baseAddress else { return 0 }
-                return Int(vane_hid_thermal_read(hid, base, Int32(buf.count)))
-            }
-            for i in 0..<hidCount {
-                ingest(hidThermalScratch[i])
             }
         }
 

@@ -5,7 +5,7 @@ import Foundation
 /// Collects root volume capacity, used, purgeable, and available space via `statfs("/")`
 /// and APFS `URLResourceValues`, throttled to avoid redundant space-manager queries at 1 Hz.
 internal final class DiskSpaceCollector {
-    private static let throttleIntervalNs: UInt64 = 10_000_000_000 // 10 seconds
+    private static let throttleIntervalNs: UInt64 = 30_000_000_000 // 30 seconds (avoids frequent CacheDelete XPC)
 
     private var lastSampledNs: UInt64 = 0
     private var cachedVolumeName: String = "Macintosh HD"

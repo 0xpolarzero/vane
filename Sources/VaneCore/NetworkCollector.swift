@@ -17,9 +17,13 @@ internal final class NetworkCollector {
     private var hasBuiltInterfaceKindCache = false
 
     // Lazy CoreWLAN client — NEVER initialized unless `.networkDetails` is requested!
+    // Throttled to ~5s to avoid blocking synchronous `airportd` XPC on every 1 Hz tick.
+    private static let wifiDetailsThrottleNs: UInt64 = 4_800_000_000
     private var wifiClient: CWWiFiClient?
     private var cachedWiFiInterfaceName: String?
     private var cachedWiFiInterface: CWInterface?
+    private var lastWiFiDetailsSampleNs: UInt64 = 0
+    private var lastWiFiDetailsInterface: String = ""
 
     private var prevCounters: [String: InterfaceCounters] = [:]
     private var prevTimestampNs: UInt64 = 0
@@ -31,6 +35,7 @@ internal final class NetworkCollector {
         prevCounters.removeAll(keepingCapacity: true)
         prevTimestampNs = 0
         hasBaseline = false
+        lastWiFiDetailsSampleNs = 0
     }
 
     func sample(includeDetails: Bool, previousSnapshot: NetworkSnapshot) -> NetworkSnapshot {
@@ -136,7 +141,7 @@ internal final class NetworkCollector {
         prevTimestampNs = nowNs
         hasBaseline = true
 
-        // Optional Wi-Fi radio details ONLY when `.networkDetails` is requested.
+        // Optional Wi-Fi radio details ONLY when `.networkDetails` is requested (throttled to ~5s).
         var wifiSSID = previousSnapshot.wifiSSID
         var wifiRSSI = previousSnapshot.wifiRSSI
         var wifiNoise = previousSnapshot.wifiNoise
@@ -144,16 +149,26 @@ internal final class NetworkCollector {
 
         if includeDetails {
             if kind == .wifi && !primary.isEmpty {
-                let details = readWiFiDetails(interfaceName: primary)
-                wifiSSID = details.ssid
-                wifiRSSI = details.rssi
-                wifiNoise = details.noise
-                wifiLinkSpeed = details.linkSpeedMbps
+                let interfaceChanged = (primary != lastWiFiDetailsInterface)
+                let dueForRefresh = lastWiFiDetailsSampleNs == 0 ||
+                    interfaceChanged ||
+                    (nowNs > lastWiFiDetailsSampleNs && (nowNs - lastWiFiDetailsSampleNs) >= Self.wifiDetailsThrottleNs)
+                if dueForRefresh {
+                    let details = readWiFiDetails(interfaceName: primary)
+                    wifiSSID = details.ssid
+                    wifiRSSI = details.rssi
+                    wifiNoise = details.noise
+                    wifiLinkSpeed = details.linkSpeedMbps
+                    lastWiFiDetailsSampleNs = nowNs
+                    lastWiFiDetailsInterface = primary
+                }
             } else {
                 wifiSSID = nil
                 wifiRSSI = nil
                 wifiNoise = nil
                 wifiLinkSpeed = nil
+                lastWiFiDetailsSampleNs = 0
+                lastWiFiDetailsInterface = ""
             }
         }
 

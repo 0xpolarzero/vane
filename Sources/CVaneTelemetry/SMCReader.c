@@ -60,9 +60,9 @@ typedef struct {
 
 typedef struct {
     VaneSMCCachedKey actual;
-    VaneSMCCachedKey min;
-    VaneSMCCachedKey max;
     VaneSMCCachedKey target;
+    double min_rpm;
+    double max_rpm;
 } VaneSMCFanKeySet;
 
 typedef struct {
@@ -300,9 +300,17 @@ VaneSMCContext * _Nullable vane_smc_create(void) {
             snprintf(k_mx, sizeof(k_mx), "F%dMx", i);
             snprintf(k_tg, sizeof(k_tg), "F%dTg", i);
             smc_probe_key(conn, k_ac, &ctx->fans[i].actual);
-            smc_probe_key(conn, k_mn, &ctx->fans[i].min);
-            smc_probe_key(conn, k_mx, &ctx->fans[i].max);
             smc_probe_key(conn, k_tg, &ctx->fans[i].target);
+
+            // Cache hardware-constant min/max fan RPM once at init to halve per-tick SMC calls.
+            VaneSMCCachedKey mn_key, mx_key;
+            double mn_val = 0.0, mx_val = 0.0;
+            if (smc_probe_key(conn, k_mn, &mn_key) && smc_read_cached(conn, &mn_key, &mn_val) && mn_val > 0.0) {
+                ctx->fans[i].min_rpm = mn_val;
+            }
+            if (smc_probe_key(conn, k_mx, &mx_key) && smc_read_cached(conn, &mx_key, &mx_val) && mx_val > 0.0) {
+                ctx->fans[i].max_rpm = mx_val;
+            }
         }
     }
 
@@ -365,24 +373,20 @@ int32_t vane_smc_read_fans(VaneSMCContext * _Nonnull ctx, VaneSMCFanReading * _N
     int32_t written = 0;
 
     for (int32_t i = 0; i < count; i++) {
-        double cur = 0.0, mn = 0.0, mx = 0.0, tg = 0.0;
+        double cur = 0.0, tg = 0.0;
         if (!smc_read_cached(ctx->conn, &ctx->fans[i].actual, &cur)) {
             continue;
         }
-        smc_read_cached(ctx->conn, &ctx->fans[i].min, &mn);
-        smc_read_cached(ctx->conn, &ctx->fans[i].max, &mx);
         smc_read_cached(ctx->conn, &ctx->fans[i].target, &tg);
 
         if (cur < 0.0) cur = 0.0;
-        if (mn < 0.0) mn = 0.0;
-        if (mx < 0.0) mx = 0.0;
         if (tg < 0.0) tg = 0.0;
 
         VaneSMCFanReading *r = &out_fans[written++];
         r->index = i;
         r->current_rpm = cur;
-        r->min_rpm = mn;
-        r->max_rpm = mx;
+        r->min_rpm = ctx->fans[i].min_rpm;
+        r->max_rpm = ctx->fans[i].max_rpm;
         r->target_rpm = tg;
         r->valid = true;
     }
