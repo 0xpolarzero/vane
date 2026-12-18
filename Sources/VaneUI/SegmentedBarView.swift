@@ -86,8 +86,8 @@ public final class SegmentedBarView: NSView {
         ctx.addPath(trackPath)
         ctx.clip()
 
-        // Pill track background
-        ctx.setFillColor(VaneTheme.resolvedCGColor(VaneTheme.barTrack, for: effectiveAppearance))
+        // Pill track background (`draw(_:)` already executes in `effectiveAppearance`)
+        ctx.setFillColor(VaneTheme.barTrack.cgColor)
         ctx.fill(rect)
 
         // Draw active segments left-to-right
@@ -105,7 +105,7 @@ public final class SegmentedBarView: NSView {
             let segWidth = min(max(rawWidth, 2.0), rect.width - cursorX)
             let segRect = CGRect(x: cursorX, y: 0, width: segWidth, height: rect.height)
 
-            ctx.setFillColor(VaneTheme.resolvedCGColor(seg.color, for: effectiveAppearance))
+            ctx.setFillColor(seg.color.cgColor)
             if segments.count == 1 {
                 let fillRadius = min(rect.height * 0.5, segWidth * 0.5)
                 let fillPath = CGPath(roundedRect: segRect, cornerWidth: fillRadius, cornerHeight: fillRadius, transform: nil)

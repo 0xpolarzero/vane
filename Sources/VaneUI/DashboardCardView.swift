@@ -26,6 +26,25 @@ public enum VaneLabels {
         return field
     }
 
+    /// Creates a live-updating numeric label whose `stringValue` changes NEVER invalidate
+    /// window AutoLayout constraints (eliminates 1 Hz `_updateConstraintsForSubtreeIfNeeded`).
+    public static func makeMetric(
+        _ text: String = "",
+        font: NSFont = VaneTheme.metricSmallFont,
+        color: NSColor = VaneTheme.primaryText,
+        alignment: NSTextAlignment = .left,
+        fixedWidth: CGFloat? = nil
+    ) -> FixedMetricLabel {
+        let field = FixedMetricLabel(
+            text: text,
+            font: font,
+            color: color,
+            alignment: alignment,
+            fixedWidth: fixedWidth
+        )
+        return field
+    }
+
     /// Dirty-checked text setter preventing redundant AppKit text layout invalidation.
     @inline(__always)
     public static func set(_ field: NSTextField, _ text: String) {
@@ -73,7 +92,15 @@ public final class PillBadgeView: NSView {
 
     public init(text: String = "", tint: NSColor = VaneTheme.nominal) {
         self.badgeTint = tint
-        self.label = VaneLabels.make(text, font: VaneTheme.badgeFont, color: tint, alignment: .center)
+        let lbl = FixedMetricLabel(
+            text: text,
+            font: VaneTheme.badgeFont,
+            color: tint,
+            alignment: .center,
+            fixedWidth: nil,
+            alwaysSuppressInvalidation: false
+        )
+        self.label = lbl
         self.currentText = text
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
@@ -106,14 +133,42 @@ public final class PillBadgeView: NSView {
         guard textChanged || tintChanged else { return }
 
         if textChanged {
+            // `badgeFont` uses monospaced digits, so strings with identical non-digit
+            // characters and digit positions have exact identical pixel width.
+            let sameWidthSkeleton = !currentText.isEmpty && Self.sameDigitSkeleton(currentText, text)
             currentText = text
-            label.stringValue = text
+            if let fixed = label as? FixedMetricLabel {
+                fixed.suppressLayoutInvalidation = sameWidthSkeleton
+                fixed.stringValue = text
+                fixed.suppressLayoutInvalidation = false
+            } else {
+                label.stringValue = text
+            }
         }
         if tintChanged {
             badgeTint = tint
             label.textColor = tint
             needsDisplay = true
         }
+    }
+
+    private static func sameDigitSkeleton(_ a: String, _ b: String) -> Bool {
+        let au = a.utf8
+        let bu = b.utf8
+        guard au.count == bu.count else { return false }
+        var ai = au.startIndex
+        var bi = bu.startIndex
+        while ai < au.endIndex {
+            let ac = au[ai]
+            let bc = bu[bi]
+            let aDigit = (ac >= 48 && ac <= 57)
+            let bDigit = (bc >= 48 && bc <= 57)
+            if aDigit != bDigit { return false }
+            if !aDigit && ac != bc { return false }
+            au.formIndex(after: &ai)
+            bu.formIndex(after: &bi)
+        }
+        return true
     }
 
     public override func viewDidChangeEffectiveAppearance() {
@@ -345,5 +400,62 @@ final class LayerBackedEmptyView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) is not supported")
+    }
+}
+
+/// High-frequency numeric `NSTextField` that suppresses AutoLayout constraint invalidation
+/// when text updates on 1 Hz telemetry ticks, avoiding full-window layout walks.
+@MainActor
+public final class FixedMetricLabel: NSTextField {
+    private let fixedWidth: CGFloat?
+    private let fixedHeight: CGFloat
+    private let alwaysSuppressInvalidation: Bool
+    var suppressLayoutInvalidation: Bool = false
+
+    init(
+        text: String,
+        font: NSFont,
+        color: NSColor,
+        alignment: NSTextAlignment,
+        fixedWidth: CGFloat?,
+        alwaysSuppressInvalidation: Bool = true
+    ) {
+        self.fixedWidth = fixedWidth
+        self.fixedHeight = ceil(font.ascender - font.descender + font.leading) + 1.0
+        self.alwaysSuppressInvalidation = alwaysSuppressInvalidation
+        super.init(frame: .zero)
+        self.font = font
+        self.textColor = color
+        self.alignment = alignment
+        self.lineBreakMode = .byTruncatingTail
+        self.maximumNumberOfLines = 1
+        self.drawsBackground = false
+        self.isBezeled = false
+        self.isEditable = false
+        self.isSelectable = false
+        self.translatesAutoresizingMaskIntoConstraints = false
+        self.stringValue = text
+        if let fixedWidth {
+            widthAnchor.constraint(equalToConstant: fixedWidth).isActive = true
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    public override var intrinsicContentSize: NSSize {
+        if alwaysSuppressInvalidation {
+            return NSSize(width: fixedWidth ?? NSView.noIntrinsicMetric, height: fixedHeight)
+        }
+        return super.intrinsicContentSize
+    }
+
+    public override func invalidateIntrinsicContentSize() {
+        if alwaysSuppressInvalidation || suppressLayoutInvalidation {
+            return
+        }
+        super.invalidateIntrinsicContentSize()
     }
 }

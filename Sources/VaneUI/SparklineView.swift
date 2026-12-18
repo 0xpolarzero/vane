@@ -8,19 +8,42 @@ import VaneCore
 @MainActor
 public final class SparklineView: NSView {
     public static let maxCapacity = 64
+    private static let colorSpace = CGColorSpaceCreateDeviceRGB()
+
+    private struct CachedDrawingResources {
+        let isDark: Bool
+        let subtleBgCG: CGColor
+        let gridCG: CGColor
+        let primaryStrokeCG: CGColor
+        let primaryHaloCG: CGColor
+        let primaryBaselineCG: CGColor
+        let primaryGradient: CGGradient?
+        let secondaryStrokeCG: CGColor?
+        let secondaryGradient: CGGradient?
+        let scaleAttrs: [NSAttributedString.Key: Any]
+    }
 
     // Pre-allocated sample buffers (reused in place, zero per-tick allocations)
     private var primaryBuffer: [CGFloat]
     private var primaryCount: Int = 0
     private var secondaryBuffer: [CGFloat]
     private var secondaryCount: Int = 0
+    private var cachedResources: CachedDrawingResources?
+    private var lastScaleMax: CGFloat = -1
+    private var lastScaleText: NSString = ""
 
     public var primaryColor: NSColor {
-        didSet { needsDisplay = true }
+        didSet {
+            cachedResources = nil
+            needsDisplay = true
+        }
     }
 
     public var secondaryColor: NSColor? {
-        didSet { needsDisplay = true }
+        didSet {
+            cachedResources = nil
+            needsDisplay = true
+        }
     }
 
     /// When non-nil, y-axis is fixed to `0...fixedMax` (e.g. `100` for CPU/GPU %).
@@ -218,7 +241,74 @@ public final class SparklineView: NSView {
 
     public override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
+        cachedResources = nil
         needsDisplay = true
+    }
+
+    private func resources(for appearance: NSAppearance) -> CachedDrawingResources {
+        let isDark = VaneTheme.isDark(appearance)
+        if let cached = cachedResources, cached.isDark == isDark {
+            return cached
+        }
+
+        var subtleBgCG: CGColor!
+        var gridCG: CGColor!
+        var primaryStrokeCG: CGColor!
+        var primaryHaloCG: CGColor!
+        var primaryBaselineCG: CGColor!
+        var primaryGradient: CGGradient?
+        var secondaryStrokeCG: CGColor?
+        var secondaryGradient: CGGradient?
+
+        appearance.performAsCurrentDrawingAppearance {
+            subtleBgCG = (isDark
+                ? NSColor(white: 1.0, alpha: 0.025)
+                : NSColor(white: 0.0, alpha: 0.022)).cgColor
+            gridCG = VaneTheme.sparklineGrid.cgColor
+
+            let pBase = primaryColor.cgColor
+            primaryStrokeCG = pBase
+            primaryHaloCG = pBase.copy(alpha: 0.28) ?? pBase
+            primaryBaselineCG = pBase.copy(alpha: 0.25) ?? pBase
+
+            let pTop = pBase.copy(alpha: isDark ? 0.28 : 0.20) ?? pBase
+            let pBot = pBase.copy(alpha: 0.0) ?? pBase
+            primaryGradient = CGGradient(
+                colorsSpace: Self.colorSpace,
+                colors: [pTop, pBot] as CFArray,
+                locations: [0.0, 1.0]
+            )
+
+            if let sec = secondaryColor {
+                let sBase = sec.cgColor
+                secondaryStrokeCG = sBase
+                let sTop = sBase.copy(alpha: isDark ? 0.14 : 0.11) ?? sBase
+                let sBot = sBase.copy(alpha: 0.0) ?? sBase
+                secondaryGradient = CGGradient(
+                    colorsSpace: Self.colorSpace,
+                    colors: [sTop, sBot] as CFArray,
+                    locations: [0.0, 1.0]
+                )
+            }
+        }
+
+        let built = CachedDrawingResources(
+            isDark: isDark,
+            subtleBgCG: subtleBgCG,
+            gridCG: gridCG,
+            primaryStrokeCG: primaryStrokeCG,
+            primaryHaloCG: primaryHaloCG,
+            primaryBaselineCG: primaryBaselineCG,
+            primaryGradient: primaryGradient,
+            secondaryStrokeCG: secondaryStrokeCG,
+            secondaryGradient: secondaryGradient,
+            scaleAttrs: [
+                .font: VaneTheme.metricMicroFont,
+                .foregroundColor: VaneTheme.tertiaryText
+            ]
+        )
+        cachedResources = built
+        return built
     }
 
     public override func draw(_ dirtyRect: NSRect) {
@@ -226,7 +316,7 @@ public final class SparklineView: NSView {
         let rect = bounds
         guard rect.width > 4, rect.height > 4 else { return }
 
-        let isDark = VaneTheme.isDark(effectiveAppearance)
+        let res = resources(for: effectiveAppearance)
         let insetTop: CGFloat = 3.5
         let insetBottom: CGFloat = 2.0
         let insetRight: CGFloat = showsEndpointDot ? 4.0 : 1.0
@@ -243,15 +333,12 @@ public final class SparklineView: NSView {
         ctx.addPath(bgPath)
         ctx.clip()
 
-        let subtleBg = isDark
-            ? NSColor(white: 1.0, alpha: 0.025).cgColor
-            : NSColor(white: 0.0, alpha: 0.022).cgColor
-        ctx.setFillColor(subtleBg)
+        ctx.setFillColor(res.subtleBgCG)
         ctx.fill(rect)
 
         // Subtle horizontal gridlines
         if showsGridlines {
-            ctx.setStrokeColor(VaneTheme.resolvedCGColor(VaneTheme.sparklineGrid, for: effectiveAppearance))
+            ctx.setStrokeColor(res.gridCG)
             ctx.setLineWidth(0.5)
             for frac in [CGFloat(0.33), CGFloat(0.67)] {
                 let y = floor(plotRect.minY + plotRect.height * frac) + 0.5
@@ -265,16 +352,17 @@ public final class SparklineView: NSView {
         let yMax = computeMaxValue()
 
         // Draw secondary series first (behind primary)
-        if let secColor = secondaryColor, secondaryCount > 0 {
+        if let secStroke = res.secondaryStrokeCG, secondaryCount > 0 {
             drawSeries(
                 in: ctx,
                 buffer: secondaryBuffer,
                 count: secondaryCount,
                 plotRect: plotRect,
                 yMax: yMax,
-                color: secColor,
+                strokeCG: secStroke,
+                haloCG: secStroke,
+                gradient: res.secondaryGradient,
                 lineWidth: 1.25,
-                fillTopAlpha: isDark ? 0.14 : 0.11,
                 drawDot: false
             )
         }
@@ -287,14 +375,15 @@ public final class SparklineView: NSView {
                 count: primaryCount,
                 plotRect: plotRect,
                 yMax: yMax,
-                color: primaryColor,
+                strokeCG: res.primaryStrokeCG,
+                haloCG: res.primaryHaloCG,
+                gradient: res.primaryGradient,
                 lineWidth: 1.5,
-                fillTopAlpha: isDark ? 0.28 : 0.20,
                 drawDot: showsEndpointDot
             )
         } else {
             // Subtle baseline when empty
-            ctx.setStrokeColor(VaneTheme.resolvedCGColor(primaryColor.withAlphaComponent(0.25), for: effectiveAppearance))
+            ctx.setStrokeColor(res.primaryBaselineCG)
             ctx.setLineWidth(1.0)
             let y = plotRect.minY + 1.0
             ctx.move(to: CGPoint(x: plotRect.minX, y: y))
@@ -302,16 +391,15 @@ public final class SparklineView: NSView {
             ctx.strokePath()
         }
 
-        // Optional subtle top-right auto-scale indicator
+        // Optional subtle top-right auto-scale indicator (cached when yMax unchanged)
         if fixedMax == nil, let formatter = autoScaleFormatter {
-            let text = formatter(yMax) as NSString
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: VaneTheme.metricMicroFont,
-                .foregroundColor: VaneTheme.tertiaryText
-            ]
-            let size = text.size(withAttributes: attrs)
+            if abs(yMax - lastScaleMax) > 1.0 {
+                lastScaleMax = yMax
+                lastScaleText = formatter(yMax) as NSString
+            }
+            let size = lastScaleText.size(withAttributes: res.scaleAttrs)
             let origin = CGPoint(x: rect.maxX - size.width - 4, y: rect.maxY - size.height - 1)
-            text.draw(at: origin, withAttributes: attrs)
+            lastScaleText.draw(at: origin, withAttributes: res.scaleAttrs)
         }
 
         ctx.restoreGState()
@@ -337,15 +425,14 @@ public final class SparklineView: NSView {
         count: Int,
         plotRect: CGRect,
         yMax: CGFloat,
-        color: NSColor,
+        strokeCG: CGColor,
+        haloCG: CGColor,
+        gradient: CGGradient?,
         lineWidth: CGFloat,
-        fillTopAlpha: CGFloat,
         drawDot: Bool
     ) {
         guard count > 0, yMax > 0 else { return }
 
-        // Map sample indices right-aligned across 60 slots when history is still warming up,
-        // or edge-to-edge once >= 2 points exist so the sparkline looks crisp immediately.
         let slotCount = max(count - 1, 1)
         let stepX = plotRect.width / CGFloat(slotCount)
 
@@ -366,7 +453,6 @@ public final class SparklineView: NSView {
         let firstPt = point(at: 0)
 
         if count == 1 {
-            // Draw flat horizontal line for single sample
             strokePath.move(to: CGPoint(x: plotRect.minX, y: firstPt.y))
             strokePath.addLine(to: firstPt)
         } else {
@@ -374,7 +460,6 @@ public final class SparklineView: NSView {
             if count == 2 {
                 strokePath.addLine(to: point(at: 1))
             } else {
-                // Smooth quadratic midpoint spline — clean & strictly bounded (zero overshoot!)
                 var prev = firstPt
                 for i in 1..<count {
                     let curr = point(at: i)
@@ -393,8 +478,8 @@ public final class SparklineView: NSView {
         let lastPt = point(at: count - 1)
         let startX = (count == 1) ? plotRect.minX : firstPt.x
 
-        // Gradient area fill under curve
-        if let fillPath = strokePath.mutableCopy() {
+        // Gradient area fill under curve (using cached CGGradient — zero per-tick allocation)
+        if let gradient, let fillPath = strokePath.mutableCopy() {
             fillPath.addLine(to: CGPoint(x: lastPt.x, y: plotRect.minY - 2))
             fillPath.addLine(to: CGPoint(x: startX, y: plotRect.minY - 2))
             fillPath.closeSubpath()
@@ -402,23 +487,16 @@ public final class SparklineView: NSView {
             ctx.saveGState()
             ctx.addPath(fillPath)
             ctx.clip()
-
-            let topCG = VaneTheme.resolvedCGColor(color.withAlphaComponent(fillTopAlpha), for: effectiveAppearance)
-            let bottomCG = VaneTheme.resolvedCGColor(color.withAlphaComponent(0.0), for: effectiveAppearance)
-            let colorSpace = CGColorSpaceCreateDeviceRGB()
-            if let gradient = CGGradient(colorsSpace: colorSpace, colors: [topCG, bottomCG] as CFArray, locations: [0.0, 1.0]) {
-                ctx.drawLinearGradient(
-                    gradient,
-                    start: CGPoint(x: 0, y: plotRect.maxY),
-                    end: CGPoint(x: 0, y: plotRect.minY - 2),
-                    options: []
-                )
-            }
+            ctx.drawLinearGradient(
+                gradient,
+                start: CGPoint(x: 0, y: plotRect.maxY),
+                end: CGPoint(x: 0, y: plotRect.minY - 2),
+                options: []
+            )
             ctx.restoreGState()
         }
 
         // Crisp stroke
-        let strokeCG = VaneTheme.resolvedCGColor(color, for: effectiveAppearance)
         ctx.saveGState()
         ctx.setStrokeColor(strokeCG)
         ctx.setLineWidth(lineWidth)
@@ -429,7 +507,6 @@ public final class SparklineView: NSView {
 
         // Luminous rightmost point indicator
         if drawDot {
-            let haloCG = VaneTheme.resolvedCGColor(color.withAlphaComponent(0.28), for: effectiveAppearance)
             ctx.setFillColor(haloCG)
             ctx.fillEllipse(in: CGRect(x: lastPt.x - 4.0, y: lastPt.y - 4.0, width: 8.0, height: 8.0))
 

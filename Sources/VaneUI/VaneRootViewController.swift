@@ -139,7 +139,7 @@ public final class VaneRootViewController: NSViewController {
     }
 
     private func buildHeaderView() -> NSView {
-        let header = LayerBackedEmptyView()
+        let header = HeaderDragView()
 
         let glyph = VaneGlyphView(size: 20)
         let titleLabel = VaneLabels.make("Vane", font: VaneTheme.brandTitleFont, color: VaneTheme.primaryText)
@@ -371,7 +371,6 @@ public final class VaneRootViewController: NSViewController {
         if target.wantsUpdateLayer {
             target.updateLayer()
         }
-        target.needsDisplay = true
         for child in target.subviews {
             refreshAppearanceRecursively(child)
         }
@@ -521,6 +520,31 @@ private final class BackdropTintView: NSView {
 
     override func updateLayer() {
         layer?.backgroundColor = VaneTheme.resolvedCGColor(VaneTheme.backdropTint, for: effectiveAppearance)
+    }
+}
+
+/// Header bar view supporting smooth floating-panel dragging via `performDrag(with:)`
+/// without enabling window-wide `isMovableByWindowBackground` (which triggers `_resetDragMargins`).
+@MainActor
+private final class HeaderDragView: NSView {
+    override var wantsUpdateLayer: Bool { true }
+
+    init() {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if let window, window is NSPanel {
+            window.performDrag(with: event)
+        } else {
+            super.mouseDown(with: event)
+        }
     }
 }
 

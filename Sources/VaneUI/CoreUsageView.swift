@@ -6,10 +6,23 @@ import CoreGraphics
 /// Dynamically adapts to any Apple Silicon topology (e.g. 4P+4E, 12P+4E, 16P+8E).
 @MainActor
 public final class CoreUsageView: NSView {
+    private struct CachedColors {
+        let isDark: Bool
+        let trackCG: CGColor
+        let pCoreCG: CGColor
+        let eCoreCG: CGColor
+        let warmCG: CGColor
+        let alertCG: CGColor
+        let leftAttrs: [NSAttributedString.Key: Any]
+        let pRightAttrs: [NSAttributedString.Key: Any]
+        let eRightAttrs: [NSAttributedString.Key: Any]
+    }
+
     private var pBuffer: [CGFloat] = []
     private var eBuffer: [CGFloat] = []
     private var pCount: Int = 0
     private var eCount: Int = 0
+    private var cachedColors: CachedColors?
 
     public override var isOpaque: Bool { false }
 
@@ -64,7 +77,40 @@ public final class CoreUsageView: NSView {
 
     public override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
+        cachedColors = nil
         needsDisplay = true
+    }
+
+    private func colors(for appearance: NSAppearance) -> CachedColors {
+        let isDark = VaneTheme.isDark(appearance)
+        if let cached = cachedColors, cached.isDark == isDark {
+            return cached
+        }
+        var trackCG: CGColor!
+        var pCoreCG: CGColor!
+        var eCoreCG: CGColor!
+        var warmCG: CGColor!
+        var alertCG: CGColor!
+        appearance.performAsCurrentDrawingAppearance {
+            trackCG = VaneTheme.barTrack.cgColor
+            pCoreCG = VaneTheme.pCore.cgColor
+            eCoreCG = VaneTheme.eCore.cgColor
+            warmCG = VaneTheme.warm.cgColor
+            alertCG = VaneTheme.alert.cgColor
+        }
+        let built = CachedColors(
+            isDark: isDark,
+            trackCG: trackCG,
+            pCoreCG: pCoreCG,
+            eCoreCG: eCoreCG,
+            warmCG: warmCG,
+            alertCG: alertCG,
+            leftAttrs: [.font: VaneTheme.metricMicroFont, .foregroundColor: VaneTheme.tertiaryText],
+            pRightAttrs: [.font: VaneTheme.metricMicroFont, .foregroundColor: VaneTheme.pCore],
+            eRightAttrs: [.font: VaneTheme.metricMicroFont, .foregroundColor: VaneTheme.eCore]
+        )
+        cachedColors = built
+        return built
     }
 
     public override func draw(_ dirtyRect: NSRect) {
@@ -75,6 +121,7 @@ public final class CoreUsageView: NSView {
         let totalCores = pCount + eCount
         guard totalCores > 0 else { return }
 
+        let palette = colors(for: effectiveAppearance)
         let headerHeight: CGFloat = 13.0
         let barTopGap: CGFloat = 3.0
         let barAreaHeight = max(8.0, rect.height - headerHeight - barTopGap)
@@ -84,7 +131,6 @@ public final class CoreUsageView: NSView {
         let usableWidth = rect.width - clusterGap
 
         if hasBoth {
-            // Allocate proportional horizontal space with sensible minimum for the smaller cluster
             let rawPRatio = CGFloat(pCount) / CGFloat(totalCores)
             let pRatio = min(0.76, max(0.32, rawPRatio))
             let pWidth = floor(usableWidth * pRatio)
@@ -100,7 +146,9 @@ public final class CoreUsageView: NSView {
                 title: "P-CORES",
                 count: pCount,
                 values: pBuffer,
-                baseColor: VaneTheme.pCore
+                baseCG: palette.pCoreCG,
+                rightAttrs: palette.pRightAttrs,
+                palette: palette
             )
             drawCluster(
                 in: ctx,
@@ -109,7 +157,9 @@ public final class CoreUsageView: NSView {
                 title: "E-CORES",
                 count: eCount,
                 values: eBuffer,
-                baseColor: VaneTheme.eCore
+                baseCG: palette.eCoreCG,
+                rightAttrs: palette.eRightAttrs,
+                palette: palette
             )
         } else if pCount > 0 {
             drawCluster(
@@ -119,7 +169,9 @@ public final class CoreUsageView: NSView {
                 title: "CORES",
                 count: pCount,
                 values: pBuffer,
-                baseColor: VaneTheme.pCore
+                baseCG: palette.pCoreCG,
+                rightAttrs: palette.pRightAttrs,
+                palette: palette
             )
         } else {
             drawCluster(
@@ -129,7 +181,9 @@ public final class CoreUsageView: NSView {
                 title: "E-CORES",
                 count: eCount,
                 values: eBuffer,
-                baseColor: VaneTheme.eCore
+                baseCG: palette.eCoreCG,
+                rightAttrs: palette.eRightAttrs,
+                palette: palette
             )
         }
     }
@@ -141,43 +195,32 @@ public final class CoreUsageView: NSView {
         title: String,
         count: Int,
         values: [CGFloat],
-        baseColor: NSColor
+        baseCG: CGColor,
+        rightAttrs: [NSAttributedString.Key: Any],
+        palette: CachedColors
     ) {
         guard count > 0, rect.width > 8 else { return }
 
-        // Compute average cluster utilization
         var sum: CGFloat = 0
         for i in 0..<count {
             sum += values[i]
         }
         let avg = Int((sum / CGFloat(count)).rounded())
 
-        // Draw compact cluster header (left: label, right: avg %)
         let headerY = rect.maxY - 12.0
-        let leftAttrs: [NSAttributedString.Key: Any] = [
-            .font: VaneTheme.metricMicroFont,
-            .foregroundColor: VaneTheme.tertiaryText
-        ]
-        let rightAttrs: [NSAttributedString.Key: Any] = [
-            .font: VaneTheme.metricMicroFont,
-            .foregroundColor: baseColor
-        ]
-
         let labelText = (rect.width >= 68 ? "\(title) · \(count)" : "\(title.prefix(1))·\(count)") as NSString
         let avgText = "\(avg)%" as NSString
         let avgSize = avgText.size(withAttributes: rightAttrs)
 
-        labelText.draw(at: CGPoint(x: rect.minX, y: headerY), withAttributes: leftAttrs)
+        labelText.draw(at: CGPoint(x: rect.minX, y: headerY), withAttributes: palette.leftAttrs)
         if rect.width >= avgSize.width + 24 {
             avgText.draw(at: CGPoint(x: rect.maxX - avgSize.width, y: headerY), withAttributes: rightAttrs)
         }
 
-        // Draw vertical micro-bars
         let barGap: CGFloat = count > 10 ? 2.5 : 3.5
         let totalGaps = barGap * CGFloat(max(0, count - 1))
         let barWidth = max(2.0, (rect.width - totalGaps) / CGFloat(count))
         let radius = min(barWidth * 0.45, 2.5)
-        let trackCG = VaneTheme.resolvedCGColor(VaneTheme.barTrack, for: effectiveAppearance)
 
         for i in 0..<count {
             let x = rect.minX + CGFloat(i) * (barWidth + barGap)
@@ -188,7 +231,7 @@ public final class CoreUsageView: NSView {
             ctx.addPath(trackPath)
             ctx.clip()
 
-            ctx.setFillColor(trackCG)
+            ctx.setFillColor(palette.trackCG)
             ctx.fill(trackRect)
 
             let pct = values[i]
@@ -196,8 +239,15 @@ public final class CoreUsageView: NSView {
                 let rawH = (pct / 100.0) * barAreaHeight
                 let fillH = min(barAreaHeight, max(2.0, rawH))
                 let fillRect = CGRect(x: x, y: rect.minY, width: barWidth, height: fillH)
-                let fillColor = VaneTheme.utilizationColor(percent: Double(pct), base: baseColor)
-                ctx.setFillColor(VaneTheme.resolvedCGColor(fillColor, for: effectiveAppearance))
+                let fillCG: CGColor
+                if pct >= 90.0 {
+                    fillCG = palette.alertCG
+                } else if pct >= 75.0 {
+                    fillCG = palette.warmCG
+                } else {
+                    fillCG = baseCG
+                }
+                ctx.setFillColor(fillCG)
 
                 let fillRadius = min(radius, fillH * 0.5)
                 let fillPath = CGPath(roundedRect: fillRect, cornerWidth: fillRadius, cornerHeight: fillRadius, transform: nil)
