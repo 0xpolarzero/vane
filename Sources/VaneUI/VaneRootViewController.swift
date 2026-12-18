@@ -105,8 +105,7 @@ public final class VaneRootViewController: NSViewController {
         rootContainer.addSubview(headerDivider)
 
         // 4. Tab content host
-        contentContainer = NSView()
-        contentContainer.translatesAutoresizingMaskIntoConstraints = false
+        contentContainer = LayerBackedEmptyView()
         rootContainer.addSubview(contentContainer)
 
         NSLayoutConstraint.activate([
@@ -140,8 +139,7 @@ public final class VaneRootViewController: NSViewController {
     }
 
     private func buildHeaderView() -> NSView {
-        let header = NSView()
-        header.translatesAutoresizingMaskIntoConstraints = false
+        let header = LayerBackedEmptyView()
 
         let glyph = VaneGlyphView(size: 20)
         let titleLabel = VaneLabels.make("Vane", font: VaneTheme.brandTitleFont, color: VaneTheme.primaryText)
@@ -370,6 +368,9 @@ public final class VaneRootViewController: NSViewController {
 
     private func refreshAppearanceRecursively(_ target: NSView) {
         target.viewDidChangeEffectiveAppearance()
+        if target.wantsUpdateLayer {
+            target.updateLayer()
+        }
         target.needsDisplay = true
         for child in target.subviews {
             refreshAppearanceRecursively(child)
@@ -465,8 +466,16 @@ public final class VaneRootViewController: NSViewController {
             )
         }
 
-        // Composite captured AppKit view tree
-        contentRep.draw(in: fullRect)
+        // Composite captured AppKit view tree using .sourceOver so translucent layers
+        // blend over the opaque frosted base instead of copying partial alpha.
+        contentRep.draw(
+            in: fullRect,
+            from: .zero,
+            operation: .sourceOver,
+            fraction: 1.0,
+            respectFlipped: true,
+            hints: nil
+        )
         ctx.restoreGState()
 
         // Subtle crisp outer window rim
@@ -490,11 +499,14 @@ public final class VaneRootViewController: NSViewController {
 
 @MainActor
 private final class BackdropTintView: NSView {
+    override var wantsUpdateLayer: Bool { true }
+
     init() {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
-        applyColor()
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        updateLayer()
     }
 
     @available(*, unavailable)
@@ -504,10 +516,10 @@ private final class BackdropTintView: NSView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        applyColor()
+        needsDisplay = true
     }
 
-    private func applyColor() {
+    override func updateLayer() {
         layer?.backgroundColor = VaneTheme.resolvedCGColor(VaneTheme.backdropTint, for: effectiveAppearance)
     }
 }
@@ -515,6 +527,8 @@ private final class BackdropTintView: NSView {
 /// Root container intercepting keyboard shortcuts (`Cmd+1..4`, `Cmd+,`, `Cmd+Q`, `Esc`).
 @MainActor
 private final class VaneRootContainerView: NSView {
+    override var wantsUpdateLayer: Bool { true }
+
     var onSelectTabShortcut: ((VaneTab) -> Void)?
     var onQuitShortcut: (() -> Void)?
     var onEscapeShortcut: (() -> Void)?

@@ -69,6 +69,8 @@ public final class PillBadgeView: NSView {
     private var badgeTint: NSColor
     private var currentText: String = ""
 
+    public override var wantsUpdateLayer: Bool { true }
+
     public init(text: String = "", tint: NSColor = VaneTheme.nominal) {
         self.badgeTint = tint
         self.label = VaneLabels.make(text, font: VaneTheme.badgeFont, color: tint, alignment: .center)
@@ -76,6 +78,7 @@ public final class PillBadgeView: NSView {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
         layer?.cornerRadius = VaneTheme.badgeCornerRadius
         layer?.borderWidth = 0.5
 
@@ -89,7 +92,7 @@ public final class PillBadgeView: NSView {
 
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .horizontal)
-        applyColors()
+        updateLayer()
     }
 
     @available(*, unavailable)
@@ -109,16 +112,16 @@ public final class PillBadgeView: NSView {
         if tintChanged {
             badgeTint = tint
             label.textColor = tint
-            applyColors()
+            needsDisplay = true
         }
     }
 
     public override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        applyColors()
+        needsDisplay = true
     }
 
-    private func applyColors() {
+    public override func updateLayer() {
         let isDark = VaneTheme.isDark(effectiveAppearance)
         let bgAlpha: CGFloat = isDark ? 0.16 : 0.12
         let borderAlpha: CGFloat = isDark ? 0.28 : 0.22
@@ -143,6 +146,7 @@ public final class VaneGlyphView: NSView {
     public init(size: CGFloat = 20) {
         super.init(frame: NSRect(x: 0, y: 0, width: size, height: size))
         translatesAutoresizingMaskIntoConstraints = false
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
         NSLayoutConstraint.activate([
             widthAnchor.constraint(equalToConstant: size),
             heightAnchor.constraint(equalToConstant: size)
@@ -236,6 +240,8 @@ public final class DashboardCardView: NSView {
 
     private let headerStack: NSStackView
 
+    public override var wantsUpdateLayer: Bool { true }
+
     public init(
         title: String,
         symbolName: String,
@@ -246,11 +252,9 @@ public final class DashboardCardView: NSView {
         self.titleLabel = VaneLabels.make(title, font: VaneTheme.cardTitleFont, color: VaneTheme.secondaryText)
         self.rightBadge = PillBadgeView(text: "", tint: accentColor)
         self.rightSubtitle = VaneLabels.make("", font: VaneTheme.captionMediumFont, color: VaneTheme.tertiaryText, alignment: .right)
-        self.contentView = NSView()
-        self.contentView.translatesAutoresizingMaskIntoConstraints = false
+        self.contentView = LayerBackedEmptyView()
 
-        let spacer = NSView()
-        spacer.translatesAutoresizingMaskIntoConstraints = false
+        let spacer = LayerBackedEmptyView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         self.headerStack = NSStackView(views: [iconView, titleLabel, spacer, rightSubtitle, rightBadge])
@@ -262,6 +266,7 @@ public final class DashboardCardView: NSView {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
         layer?.cornerRadius = VaneTheme.cardCornerRadius
         layer?.borderWidth = 0.75
 
@@ -282,15 +287,15 @@ public final class DashboardCardView: NSView {
             headerStack.topAnchor.constraint(equalTo: topAnchor, constant: pad - 2),
             headerStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: pad),
             headerStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -pad),
-            headerStack.heightAnchor.constraint(greaterThanOrEqualToConstant: 18),
+            headerStack.heightAnchor.constraint(greaterThanOrEqualToConstant: 17),
 
-            contentView.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 6),
+            contentView.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 5),
             contentView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: pad),
             contentView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -pad),
             contentView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -pad)
         ])
 
-        applyAppearance()
+        updateLayer()
     }
 
     @available(*, unavailable)
@@ -318,11 +323,27 @@ public final class DashboardCardView: NSView {
 
     public override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        applyAppearance()
+        needsDisplay = true
     }
 
-    private func applyAppearance() {
+    public override func updateLayer() {
         layer?.backgroundColor = VaneTheme.resolvedCGColor(VaneTheme.cardBackground, for: effectiveAppearance)
         layer?.borderColor = VaneTheme.resolvedCGColor(VaneTheme.cardBorder, for: effectiveAppearance)
+    }
+}
+
+/// Zero-backing-store layout container view (`wantsUpdateLayer = true`, draws nothing).
+@MainActor
+final class LayerBackedEmptyView: NSView {
+    override var wantsUpdateLayer: Bool { true }
+
+    init() {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
     }
 }

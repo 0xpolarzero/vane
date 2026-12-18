@@ -56,8 +56,7 @@ final class SettingsViewController: NSViewController {
     }
 
     override func loadView() {
-        let root = NSView()
-        root.translatesAutoresizingMaskIntoConstraints = false
+        let root = LayerBackedEmptyView()
         self.view = root
 
         scrollView = NSScrollView()

@@ -43,8 +43,7 @@ final class ProcessesViewController: NSViewController, NSTableViewDataSource, NS
     }
 
     override func loadView() {
-        let root = NSView()
-        root.translatesAutoresizingMaskIntoConstraints = false
+        let root = LayerBackedEmptyView()
         self.view = root
 
         let pad = VaneTheme.outerPadding
@@ -378,13 +377,16 @@ final class ProcessesViewController: NSViewController, NSTableViewDataSource, NS
 
 @MainActor
 private final class ProcessTableCardContainer: NSView {
+    override var wantsUpdateLayer: Bool { true }
+
     init() {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
         layer?.cornerRadius = VaneTheme.cardCornerRadius
         layer?.borderWidth = 0.75
-        applyAppearance()
+        updateLayer()
     }
 
     @available(*, unavailable)
@@ -394,10 +396,10 @@ private final class ProcessTableCardContainer: NSView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        applyAppearance()
+        needsDisplay = true
     }
 
-    private func applyAppearance() {
+    override func updateLayer() {
         layer?.backgroundColor = VaneTheme.resolvedCGColor(VaneTheme.cardBackground, for: effectiveAppearance)
         layer?.borderColor = VaneTheme.resolvedCGColor(VaneTheme.cardBorder, for: effectiveAppearance)
     }

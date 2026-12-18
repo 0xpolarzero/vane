@@ -49,6 +49,7 @@ public final class SparklineView: NSView {
         self.fixedMax = fixedMax
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
     }
 
     @available(*, unavailable)

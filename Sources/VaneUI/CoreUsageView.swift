@@ -16,6 +16,7 @@ public final class CoreUsageView: NSView {
     public init() {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
         pBuffer.reserveCapacity(32)
         eBuffer.reserveCapacity(16)
     }

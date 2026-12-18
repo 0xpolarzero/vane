@@ -8,11 +8,11 @@ public enum VaneTheme {
     // MARK: - Panel Geometry
 
     public static let panelWidth: CGFloat = 540
-    public static let panelHeight: CGFloat = 676
+    public static let panelHeight: CGFloat = 716
     public static let headerHeight: CGFloat = 46
-    public static let outerPadding: CGFloat = 12
-    public static let cardSpacing: CGFloat = 10
-    public static let cardInnerPadding: CGFloat = 11
+    public static let outerPadding: CGFloat = 11
+    public static let cardSpacing: CGFloat = 9
+    public static let cardInnerPadding: CGFloat = 10
     public static let cardCornerRadius: CGFloat = 11
     public static let badgeCornerRadius: CGFloat = 5
     public static let barCornerRadius: CGFloat = 3
@@ -21,6 +21,13 @@ public enum VaneTheme {
 
     public static func isDark(_ appearance: NSAppearance?) -> Bool {
         guard let appearance else { return true }
+        let name = appearance.name
+        if name == .darkAqua || name == .vibrantDark || name == .accessibilityHighContrastDarkAqua || name == .accessibilityHighContrastVibrantDark {
+            return true
+        }
+        if name == .aqua || name == .vibrantLight || name == .accessibilityHighContrastAqua || name == .accessibilityHighContrastVibrantLight {
+            return false
+        }
         return appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     }
 
@@ -101,13 +108,13 @@ public enum VaneTheme {
     )
 
     public static let secondaryText = dynamicColor(
-        dark: rgba(186, 194, 208, 0.78),
-        light: rgba(74, 83, 98, 0.84)
+        dark: rgba(196, 204, 218, 0.86),
+        light: rgba(68, 77, 92, 0.88)
     )
 
     public static let tertiaryText = dynamicColor(
-        dark: rgba(142, 152, 168, 0.62),
-        light: rgba(108, 118, 134, 0.74)
+        dark: rgba(160, 170, 186, 0.76),
+        light: rgba(102, 112, 128, 0.78)
     )
 
     // MARK: - Semantic Status Colors

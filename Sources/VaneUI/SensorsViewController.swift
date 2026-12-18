@@ -40,8 +40,7 @@ final class SensorsViewController: NSViewController {
     }
 
     override func loadView() {
-        let root = NSView()
-        root.translatesAutoresizingMaskIntoConstraints = false
+        let root = LayerBackedEmptyView()
         self.view = root
 
         scrollView = NSScrollView()
@@ -286,6 +285,7 @@ final class SensorsViewController: NSViewController {
 
 @MainActor
 private final class FanDetailRowView: NSView {
+    override var wantsUpdateLayer: Bool { true }
     private let nameLabel: NSTextField
     private let rpmLabel: NSTextField
     private let pctLabel: NSTextField
@@ -343,7 +343,7 @@ private final class FanDetailRowView: NSView {
         VaneLabels.setColor(rpmLabel, tint)
         VaneLabels.set(pctLabel, VaneFormat.percent(pct, decimals: 0))
 
-        let frac = fan.maxRPM > 0 ? (fan.currentRPM / fan.maxRPM) : 0
+        let frac = pct / 100.0
         barView.setProgress(frac, color: tint)
 
         let minStr = VaneFormat.groupedInt(Int(fan.minRPM.rounded()))
@@ -426,6 +426,7 @@ private final class SensorCategorySection {
 
 @MainActor
 private final class SensorDetailRowView: NSView {
+    override var wantsUpdateLayer: Bool { true }
     private let nameLabel: NSTextField
     private let barView: SegmentedBarView
     private let tempLabel: NSTextField

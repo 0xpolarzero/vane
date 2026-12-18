@@ -24,6 +24,7 @@ public final class SegmentedBarView: NSView {
     public init(height: CGFloat = 7.0) {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
         segments.reserveCapacity(6)
         heightAnchor.constraint(equalToConstant: height).isActive = true
     }

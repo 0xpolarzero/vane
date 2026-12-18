@@ -105,8 +105,7 @@ final class OverviewViewController: NSViewController {
     }
 
     override func loadView() {
-        let root = NSView()
-        root.translatesAutoresizingMaskIntoConstraints = false
+        let root = LayerBackedEmptyView()
         self.view = root
 
         scrollView = NSScrollView()
@@ -196,15 +195,15 @@ final class OverviewViewController: NSViewController {
         cpuBreakdownLabel = VaneLabels.make("User 0.0%  ·  Sys 0.0%  ·  Idle 100%", font: VaneTheme.metricMicroFont, color: VaneTheme.secondaryText)
 
         cpuCoreView = CoreUsageView()
-        cpuCoreView.heightAnchor.constraint(equalToConstant: 38).isActive = true
+        cpuCoreView.heightAnchor.constraint(equalToConstant: 35).isActive = true
 
         cpuSparkline = SparklineView(primaryColor: VaneTheme.cpuAccent, fixedMax: 100.0)
-        cpuSparkline.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        cpuSparkline.heightAnchor.constraint(equalToConstant: 38).isActive = true
 
         let vStack = NSStackView(views: [topRow, cpuBreakdownLabel, cpuCoreView, cpuSparkline])
         vStack.orientation = .vertical
         vStack.alignment = .leading
-        vStack.spacing = 6
+        vStack.spacing = 5
         vStack.translatesAutoresizingMaskIntoConstraints = false
         cpuCard.contentView.addSubview(vStack)
 
@@ -249,17 +248,16 @@ final class OverviewViewController: NSViewController {
 
         gpuAllocLabel = VaneLabels.make("Allocated: 0 MB", font: VaneTheme.metricMicroFont, color: VaneTheme.tertiaryText)
 
-        let spacer = NSView()
-        spacer.translatesAutoresizingMaskIntoConstraints = false
+        let spacer = LayerBackedEmptyView()
         spacer.setContentHuggingPriority(.defaultLow, for: .vertical)
 
         gpuSparkline = SparklineView(primaryColor: VaneTheme.gpuAccent, fixedMax: 100.0)
-        gpuSparkline.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        gpuSparkline.heightAnchor.constraint(equalToConstant: 38).isActive = true
 
         let vStack = NSStackView(views: [topRow, statsGrid, gpuAllocLabel, spacer, gpuSparkline])
         vStack.orientation = .vertical
         vStack.alignment = .leading
-        vStack.spacing = 6
+        vStack.spacing = 5
         vStack.translatesAutoresizingMaskIntoConstraints = false
         gpuCard.contentView.addSubview(vStack)
 
@@ -427,7 +425,7 @@ final class OverviewViewController: NSViewController {
         netSparkline.autoScaleFormatter = { maxVal in
             VaneFormat.bytesPerSec(Double(maxVal))
         }
-        netSparkline.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        netSparkline.heightAnchor.constraint(equalToConstant: 38).isActive = true
 
         netTotalsLabel = VaneLabels.make("Σ ↓0 B · ↑0 B", font: VaneTheme.metricMicroFont, color: VaneTheme.tertiaryText)
         netWifiLabel = VaneLabels.make("", font: VaneTheme.metricMicroFont, color: VaneTheme.tertiaryText, alignment: .right)
@@ -834,7 +832,7 @@ final class OverviewViewController: NSViewController {
                 if i < visibleFans {
                     let fan = thermals.fans[i]
                     fanRowPool[i].isHidden = false
-                    let frac = fan.maxRPM > 0 ? (fan.currentRPM / fan.maxRPM) : 0
+                    let frac = fan.utilizationPercent / 100.0
                     let color = VaneTheme.utilizationColor(percent: fan.utilizationPercent, base: VaneTheme.fanAccent)
                     fanRowPool[i].update(
                         name: fan.name,
@@ -972,23 +970,27 @@ final class OverviewViewController: NSViewController {
 @MainActor
 final class FlippedView: NSView {
     override var isFlipped: Bool { true }
+    override var wantsUpdateLayer: Bool { true }
 }
 
 @MainActor
 final class ColorDotView: NSView {
     private let dotColor: NSColor
 
+    override var wantsUpdateLayer: Bool { true }
+
     init(color: NSColor, diameter: CGFloat = 6) {
         self.dotColor = color
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
         layer?.cornerRadius = diameter * 0.5
         NSLayoutConstraint.activate([
             widthAnchor.constraint(equalToConstant: diameter),
             heightAnchor.constraint(equalToConstant: diameter)
         ])
-        applyColor()
+        updateLayer()
     }
 
     @available(*, unavailable)
@@ -998,22 +1000,25 @@ final class ColorDotView: NSView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        applyColor()
+        needsDisplay = true
     }
 
-    private func applyColor() {
+    override func updateLayer() {
         layer?.backgroundColor = VaneTheme.resolvedCGColor(dotColor, for: effectiveAppearance)
     }
 }
 
 @MainActor
 final class HairlineDividerView: NSView {
+    override var wantsUpdateLayer: Bool { true }
+
     init() {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
         heightAnchor.constraint(equalToConstant: 1.0).isActive = true
-        applyColor()
+        updateLayer()
     }
 
     @available(*, unavailable)
@@ -1023,10 +1028,10 @@ final class HairlineDividerView: NSView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        applyColor()
+        needsDisplay = true
     }
 
-    private func applyColor() {
+    override func updateLayer() {
         layer?.backgroundColor = VaneTheme.resolvedCGColor(VaneTheme.divider, for: effectiveAppearance)
     }
 }
@@ -1034,6 +1039,7 @@ final class HairlineDividerView: NSView {
 /// Compact horizontal meter row (label | SegmentedBarView | tabular value) used in Fans & Thermals.
 @MainActor
 final class CompactMeterRow: NSView {
+    override var wantsUpdateLayer: Bool { true }
     private let nameLabel: NSTextField
     private let barView: SegmentedBarView
     private let valueLabel: NSTextField
@@ -1090,6 +1096,8 @@ final class BluetoothChipView: NSView {
     private let batteryBar: SegmentedBarView
     private let pctLabel: NSTextField
 
+    override var wantsUpdateLayer: Bool { true }
+
     init() {
         self.iconView = VaneLabels.makeSymbol("dot.radiowaves.left.and.right", pointSize: 11, weight: .medium, tint: VaneTheme.bluetoothAccent)
         self.nameLabel = VaneLabels.make("", font: VaneTheme.captionMediumFont, color: VaneTheme.primaryText)
@@ -1098,6 +1106,7 @@ final class BluetoothChipView: NSView {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
         layer?.cornerRadius = 7
         layer?.borderWidth = 0.5
 
@@ -1129,7 +1138,7 @@ final class BluetoothChipView: NSView {
             pctLabel.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
 
-        applyAppearance()
+        updateLayer()
     }
 
     @available(*, unavailable)
@@ -1163,10 +1172,10 @@ final class BluetoothChipView: NSView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        applyAppearance()
+        needsDisplay = true
     }
 
-    private func applyAppearance() {
+    override func updateLayer() {
         layer?.backgroundColor = VaneTheme.resolvedCGColor(VaneTheme.controlWell, for: effectiveAppearance)
         layer?.borderColor = VaneTheme.resolvedCGColor(VaneTheme.divider, for: effectiveAppearance)
     }

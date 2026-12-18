@@ -22,11 +22,14 @@ public final class PillTabBarView: NSView {
     private var tabButtons: [VaneTab: TabButton] = [:]
     private let stackView: NSStackView
 
+    public override var wantsUpdateLayer: Bool { true }
+
     public init() {
         self.stackView = NSStackView()
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
         layer?.cornerRadius = 8
         layer?.borderWidth = 0.5
 
@@ -54,7 +57,7 @@ public final class PillTabBarView: NSView {
         }
 
         select(.overview, notify: false)
-        applyAppearance()
+        updateLayer()
     }
 
     @available(*, unavailable)
@@ -74,10 +77,10 @@ public final class PillTabBarView: NSView {
 
     public override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        applyAppearance()
+        needsDisplay = true
     }
 
-    private func applyAppearance() {
+    public override func updateLayer() {
         layer?.backgroundColor = VaneTheme.resolvedCGColor(VaneTheme.controlWell, for: effectiveAppearance)
         layer?.borderColor = VaneTheme.resolvedCGColor(VaneTheme.divider, for: effectiveAppearance)
     }
