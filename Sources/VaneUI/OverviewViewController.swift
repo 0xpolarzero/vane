@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import QuartzCore
 import VaneCore
 
 /// Mole-caliber 2-column telemetry overview dashboard in 100% pure AppKit + CoreGraphics.
@@ -829,10 +830,10 @@ final class OverviewViewController: NSViewController {
 
         // Fans
         if thermals.fans.isEmpty {
-            fanlessLabel.isHidden = false
-            for row in fanRowPool { row.isHidden = true }
+            if fanlessLabel.isHidden { fanlessLabel.isHidden = false }
+            for row in fanRowPool where !row.isHidden { row.isHidden = true }
         } else {
-            fanlessLabel.isHidden = true
+            if !fanlessLabel.isHidden { fanlessLabel.isHidden = true }
             let visibleFans = min(thermals.fans.count, 3)
             while fanRowPool.count < visibleFans {
                 let row = CompactMeterRow(name: "Fan \(fanRowPool.count)", barWidth: 66)
@@ -843,7 +844,7 @@ final class OverviewViewController: NSViewController {
             for i in 0..<fanRowPool.count {
                 if i < visibleFans {
                     let fan = thermals.fans[i]
-                    fanRowPool[i].isHidden = false
+                    if fanRowPool[i].isHidden { fanRowPool[i].isHidden = false }
                     let frac = fan.utilizationPercent / 100.0
                     let color = VaneTheme.utilizationColor(percent: fan.utilizationPercent, base: VaneTheme.fanAccent)
                     fanRowPool[i].update(
@@ -853,7 +854,7 @@ final class OverviewViewController: NSViewController {
                         tint: color
                     )
                 } else {
-                    fanRowPool[i].isHidden = true
+                    if !fanRowPool[i].isHidden { fanRowPool[i].isHidden = true }
                 }
             }
         }
@@ -999,6 +1000,12 @@ final class OverviewViewController: NSViewController {
 final class FlippedView: NSView {
     override var isFlipped: Bool { true }
     override var wantsUpdateLayer: Bool { true }
+
+    override func makeBackingLayer() -> CALayer {
+        let layer = super.makeBackingLayer()
+        layer.contentsFormat = .RGBA8Uint
+        return layer
+    }
 }
 
 @MainActor
@@ -1006,6 +1013,12 @@ final class ColorDotView: NSView {
     private let dotColor: NSColor
 
     override var wantsUpdateLayer: Bool { true }
+
+    override func makeBackingLayer() -> CALayer {
+        let layer = super.makeBackingLayer()
+        layer.contentsFormat = .RGBA8Uint
+        return layer
+    }
 
     init(color: NSColor, diameter: CGFloat = 6) {
         self.dotColor = color
@@ -1040,6 +1053,12 @@ final class ColorDotView: NSView {
 final class HairlineDividerView: NSView {
     override var wantsUpdateLayer: Bool { true }
 
+    override func makeBackingLayer() -> CALayer {
+        let layer = super.makeBackingLayer()
+        layer.contentsFormat = .RGBA8Uint
+        return layer
+    }
+
     init() {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
@@ -1069,6 +1088,12 @@ final class HairlineDividerView: NSView {
 final class CompactMeterRow: NSView {
     override var wantsUpdateLayer: Bool { true }
     private let nameLabel: NSTextField
+
+    override func makeBackingLayer() -> CALayer {
+        let layer = super.makeBackingLayer()
+        layer.contentsFormat = .RGBA8Uint
+        return layer
+    }
     private let barView: SegmentedBarView
     private let valueLabel: NSTextField
 
@@ -1121,6 +1146,12 @@ final class BluetoothChipView: NSView {
     private let pctLabel: NSTextField
 
     override var wantsUpdateLayer: Bool { true }
+
+    override func makeBackingLayer() -> CALayer {
+        let layer = super.makeBackingLayer()
+        layer.contentsFormat = .RGBA8Uint
+        return layer
+    }
 
     init() {
         self.iconView = VaneLabels.makeSymbol("dot.radiowaves.left.and.right", pointSize: 11, weight: .medium, tint: VaneTheme.bluetoothAccent)

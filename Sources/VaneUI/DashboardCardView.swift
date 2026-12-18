@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import QuartzCore
 
 // MARK: - Label Helpers
 
@@ -12,7 +13,7 @@ public enum VaneLabels {
         alignment: NSTextAlignment = .left,
         lineBreakMode: NSLineBreakMode = .byTruncatingTail
     ) -> NSTextField {
-        let field = NSTextField(labelWithString: text)
+        let field = Standard8BitLabel(labelWithString: text)
         field.font = font
         field.textColor = color
         field.alignment = alignment
@@ -68,7 +69,7 @@ public enum VaneLabels {
         weight: NSFont.Weight = .semibold,
         tint: NSColor = VaneTheme.secondaryText
     ) -> NSImageView {
-        let iv = NSImageView()
+        let iv = Standard8BitImageView()
         iv.translatesAutoresizingMaskIntoConstraints = false
         iv.imageScaling = .scaleProportionallyDown
         let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
@@ -89,6 +90,12 @@ public final class PillBadgeView: NSView {
     private var currentText: String = ""
 
     public override var wantsUpdateLayer: Bool { true }
+
+    public override func makeBackingLayer() -> CALayer {
+        let layer = super.makeBackingLayer()
+        layer.contentsFormat = .RGBA8Uint
+        return layer
+    }
 
     public init(text: String = "", tint: NSColor = VaneTheme.nominal) {
         self.badgeTint = tint
@@ -198,6 +205,12 @@ public final class PillBadgeView: NSView {
 public final class VaneGlyphView: NSView {
     public override var isOpaque: Bool { false }
 
+    public override func makeBackingLayer() -> CALayer {
+        let layer = super.makeBackingLayer()
+        layer.contentsFormat = .RGBA8Uint
+        return layer
+    }
+
     public init(size: CGFloat = 20) {
         super.init(frame: NSRect(x: 0, y: 0, width: size, height: size))
         translatesAutoresizingMaskIntoConstraints = false
@@ -297,6 +310,12 @@ public final class DashboardCardView: NSView {
 
     public override var wantsUpdateLayer: Bool { true }
 
+    public override func makeBackingLayer() -> CALayer {
+        let layer = super.makeBackingLayer()
+        layer.contentsFormat = .RGBA8Uint
+        return layer
+    }
+
     public init(
         title: String,
         symbolName: String,
@@ -360,19 +379,19 @@ public final class DashboardCardView: NSView {
 
     public func setBadge(text: String?, tint: NSColor) {
         if let text, !text.isEmpty {
-            rightBadge.isHidden = false
+            if rightBadge.isHidden { rightBadge.isHidden = false }
             rightBadge.update(text: text, tint: tint)
         } else {
-            rightBadge.isHidden = true
+            if !rightBadge.isHidden { rightBadge.isHidden = true }
         }
     }
 
     public func setRightSubtitle(_ text: String?) {
         if let text, !text.isEmpty {
-            rightSubtitle.isHidden = false
+            if rightSubtitle.isHidden { rightSubtitle.isHidden = false }
             VaneLabels.set(rightSubtitle, text)
         } else {
-            rightSubtitle.isHidden = true
+            if !rightSubtitle.isHidden { rightSubtitle.isHidden = true }
         }
     }
 
@@ -392,6 +411,12 @@ public final class DashboardCardView: NSView {
 final class LayerBackedEmptyView: NSView {
     override var wantsUpdateLayer: Bool { true }
 
+    override func makeBackingLayer() -> CALayer {
+        let layer = super.makeBackingLayer()
+        layer.contentsFormat = .RGBA8Uint
+        return layer
+    }
+
     init() {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
@@ -403,10 +428,35 @@ final class LayerBackedEmptyView: NSView {
     }
 }
 
+/// Standard `NSTextField` label using 8-bit `RGBA8Uint` backing stores on XDR displays.
+@MainActor
+private final class Standard8BitLabel: NSTextField {
+    override func makeBackingLayer() -> CALayer {
+        let layer = super.makeBackingLayer()
+        layer.contentsFormat = .RGBA8Uint
+        return layer
+    }
+}
+
+/// Standard `NSImageView` using 8-bit `RGBA8Uint` backing stores on XDR displays.
+@MainActor
+private final class Standard8BitImageView: NSImageView {
+    override func makeBackingLayer() -> CALayer {
+        let layer = super.makeBackingLayer()
+        layer.contentsFormat = .RGBA8Uint
+        return layer
+    }
+}
+
 /// High-frequency numeric `NSTextField` that suppresses AutoLayout constraint invalidation
 /// when text updates on 1 Hz telemetry ticks, avoiding full-window layout walks.
 @MainActor
 public final class FixedMetricLabel: NSTextField {
+    public override func makeBackingLayer() -> CALayer {
+        let layer = super.makeBackingLayer()
+        layer.contentsFormat = .RGBA8Uint
+        return layer
+    }
     private let fixedWidth: CGFloat?
     private let fixedHeight: CGFloat
     private let alwaysSuppressInvalidation: Bool

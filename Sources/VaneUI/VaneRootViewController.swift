@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import QuartzCore
 import VaneCore
 
 /// Root dashboard view controller managing the native vibrancy backdrop, Mole-caliber
@@ -136,6 +137,24 @@ public final class VaneRootViewController: NSViewController {
 
         updatePinState(initialPinState)
         selectTab(activeTab, notify: false)
+        enforce8BitContentsFormat(on: rootContainer)
+    }
+
+    public override func viewDidAppear() {
+        super.viewDidAppear()
+        view.window?.colorSpace = .sRGB
+        enforce8BitContentsFormat(on: rootContainer)
+    }
+
+    private func enforce8BitContentsFormat(on target: NSView) {
+        if !(target is NSVisualEffectView), let layer = target.layer {
+            if layer.contentsFormat != .RGBA8Uint {
+                layer.contentsFormat = .RGBA8Uint
+            }
+        }
+        for child in target.subviews {
+            enforce8BitContentsFormat(on: child)
+        }
     }
 
     private func buildHeaderView() -> NSView {
@@ -239,6 +258,7 @@ public final class VaneRootViewController: NSViewController {
         ])
 
         currentTabVC = nextVC
+        enforce8BitContentsFormat(on: childView)
         hydrate(tab: tab)
     }
 
@@ -500,6 +520,12 @@ public final class VaneRootViewController: NSViewController {
 private final class BackdropTintView: NSView {
     override var wantsUpdateLayer: Bool { true }
 
+    override func makeBackingLayer() -> CALayer {
+        let layer = super.makeBackingLayer()
+        layer.contentsFormat = .RGBA8Uint
+        return layer
+    }
+
     init() {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
@@ -529,6 +555,12 @@ private final class BackdropTintView: NSView {
 private final class HeaderDragView: NSView {
     override var wantsUpdateLayer: Bool { true }
 
+    override func makeBackingLayer() -> CALayer {
+        let layer = super.makeBackingLayer()
+        layer.contentsFormat = .RGBA8Uint
+        return layer
+    }
+
     init() {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
@@ -552,6 +584,12 @@ private final class HeaderDragView: NSView {
 @MainActor
 private final class VaneRootContainerView: NSView {
     override var wantsUpdateLayer: Bool { true }
+
+    override func makeBackingLayer() -> CALayer {
+        let layer = super.makeBackingLayer()
+        layer.contentsFormat = .RGBA8Uint
+        return layer
+    }
 
     var onSelectTabShortcut: ((VaneTab) -> Void)?
     var onQuitShortcut: (() -> Void)?

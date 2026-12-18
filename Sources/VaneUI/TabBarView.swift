@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import QuartzCore
 import VaneCore
 
 extension VaneTab {
@@ -23,6 +24,12 @@ public final class PillTabBarView: NSView {
     private let stackView: NSStackView
 
     public override var wantsUpdateLayer: Bool { true }
+
+    public override func makeBackingLayer() -> CALayer {
+        let layer = super.makeBackingLayer()
+        layer.contentsFormat = .RGBA8Uint
+        return layer
+    }
 
     public init() {
         self.stackView = NSStackView()
@@ -91,6 +98,12 @@ public final class PillTabBarView: NSView {
     private final class TabButton: NSButton {
         let tab: VaneTab
         var onClick: (() -> Void)?
+
+        override func makeBackingLayer() -> CALayer {
+            let layer = super.makeBackingLayer()
+            layer.contentsFormat = .RGBA8Uint
+            return layer
+        }
 
         var isSelectedTab: Bool = false {
             didSet {
@@ -169,6 +182,12 @@ public final class PillTabBarView: NSView {
 @MainActor
 public final class HeaderIconButton: NSButton {
     public var onClick: (() -> Void)?
+
+    public override func makeBackingLayer() -> CALayer {
+        let layer = super.makeBackingLayer()
+        layer.contentsFormat = .RGBA8Uint
+        return layer
+    }
 
     public var isActive: Bool = false {
         didSet {

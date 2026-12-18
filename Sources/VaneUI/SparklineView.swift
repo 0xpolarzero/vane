@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import QuartzCore
 import VaneCore
 
 /// Pure AppKit / CoreGraphics anti-aliased vector sparkline view.
@@ -31,6 +32,8 @@ public final class SparklineView: NSView {
     private var cachedResources: CachedDrawingResources?
     private var lastScaleMax: CGFloat = -1
     private var lastScaleText: NSString = ""
+    private var lastDrawnPrimaryConstant: CGFloat?
+    private var lastDrawnSecondaryConstant: CGFloat?
 
     public var primaryColor: NSColor {
         didSet {
@@ -59,6 +62,12 @@ public final class SparklineView: NSView {
 
     public override var isOpaque: Bool { false }
     public override var isFlipped: Bool { false }
+
+    public override func makeBackingLayer() -> CALayer {
+        let layer = super.makeBackingLayer()
+        layer.contentsFormat = .RGBA8Uint
+        return layer
+    }
 
     public init(
         primaryColor: NSColor = VaneTheme.cpuAccent,
@@ -180,13 +189,23 @@ public final class SparklineView: NSView {
     public func update(count rawCount: Int, valueAt: (Int) -> Float) {
         let count = min(rawCount, Self.maxCapacity)
         let startOffset = rawCount - count
-        var dirty = (count != primaryCount) || (secondaryCount != 0)
+        let hadSecondary = (secondaryCount != 0)
+        let prevCount = primaryCount
         secondaryCount = 0
 
-        let eps: CGFloat = fixedMax == nil ? 0.5 : 0.05
+        let eps: CGFloat = fixedMax == nil ? 64.0 : 0.4
+        var dirty = (count != prevCount) || hadSecondary
+        var isFlat = (count >= 2)
+        var firstVal: CGFloat = 0
+
         for i in 0..<count {
             let v = CGFloat(valueAt(startOffset + i))
             let clean = v.isFinite ? max(0, v) : 0
+            if i == 0 {
+                firstVal = clean
+            } else if isFlat && abs(clean - firstVal) > eps {
+                isFlat = false
+            }
             if !dirty && abs(primaryBuffer[i] - clean) > eps {
                 dirty = true
             }
@@ -194,7 +213,16 @@ public final class SparklineView: NSView {
         }
         primaryCount = count
 
+        // Skip redraw when a flat/constant line merely grows from N to N+1 samples
+        if dirty && !hadSecondary && prevCount >= 2 && isFlat,
+           let prevFlat = lastDrawnPrimaryConstant,
+           abs(firstVal - prevFlat) <= eps {
+            return
+        }
+
         if dirty {
+            lastDrawnPrimaryConstant = isFlat ? firstVal : nil
+            lastDrawnSecondaryConstant = nil
             needsDisplay = true
         }
     }
@@ -211,20 +239,37 @@ public final class SparklineView: NSView {
         let sCount = min(rawSCount, Self.maxCapacity)
         let sStart = rawSCount - sCount
 
-        var dirty = (pCount != primaryCount) || (sCount != secondaryCount)
-        let eps: CGFloat = fixedMax == nil ? 0.5 : 0.05
+        let prevPCount = primaryCount
+        let prevSCount = secondaryCount
+        var dirty = (pCount != prevPCount) || (sCount != prevSCount)
+        let eps: CGFloat = fixedMax == nil ? 64.0 : 0.4
 
+        var pFlat = (pCount >= 2)
+        var pFirst: CGFloat = 0
         for i in 0..<pCount {
             let v = CGFloat(primaryAt(pStart + i))
             let clean = v.isFinite ? max(0, v) : 0
+            if i == 0 {
+                pFirst = clean
+            } else if pFlat && abs(clean - pFirst) > eps {
+                pFlat = false
+            }
             if !dirty && abs(primaryBuffer[i] - clean) > eps {
                 dirty = true
             }
             primaryBuffer[i] = clean
         }
+
+        var sFlat = (sCount >= 2)
+        var sFirst: CGFloat = 0
         for i in 0..<sCount {
             let v = CGFloat(secondaryAt(sStart + i))
             let clean = v.isFinite ? max(0, v) : 0
+            if i == 0 {
+                sFirst = clean
+            } else if sFlat && abs(clean - sFirst) > eps {
+                sFlat = false
+            }
             if !dirty && abs(secondaryBuffer[i] - clean) > eps {
                 dirty = true
             }
@@ -234,7 +279,16 @@ public final class SparklineView: NSView {
         primaryCount = pCount
         secondaryCount = sCount
 
+        if dirty && prevPCount >= 2 && prevSCount >= 2 && pFlat && sFlat,
+           let prevPFlat = lastDrawnPrimaryConstant,
+           let prevSFlat = lastDrawnSecondaryConstant,
+           abs(pFirst - prevPFlat) <= eps && abs(sFirst - prevSFlat) <= eps {
+            return
+        }
+
         if dirty {
+            lastDrawnPrimaryConstant = pFlat ? pFirst : nil
+            lastDrawnSecondaryConstant = sFlat ? sFirst : nil
             needsDisplay = true
         }
     }

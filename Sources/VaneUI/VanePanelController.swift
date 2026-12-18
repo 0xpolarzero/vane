@@ -117,6 +117,7 @@ public final class VanePanelController: NSObject, NSPopoverDelegate, NSWindowDel
         self.popover = pop
 
         pop.show(relativeTo: positioningRect, of: positioningView, preferredEdge: preferredEdge)
+        pop.contentViewController?.view.window?.colorSpace = .sRGB
         if let appearanceOverride {
             pop.appearance = appearanceOverride
             rootVC.applyAppearance(appearanceOverride)
@@ -434,6 +435,7 @@ private final class VaneFloatingPanel: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
+        colorSpace = .sRGB
         backgroundColor = .clear
         isOpaque = false
         hasShadow = true

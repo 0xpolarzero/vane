@@ -197,8 +197,8 @@ final class SensorsViewController: NSViewController {
     private func updateFans(_ fans: [FanReading]) {
         if fans.isEmpty {
             fansCard.setBadge(text: "Passive", tint: VaneTheme.nominal)
-            fanlessLabel.isHidden = false
-            for row in fanRowPool { row.isHidden = true }
+            if fanlessLabel.isHidden { fanlessLabel.isHidden = false }
+            for row in fanRowPool where !row.isHidden { row.isHidden = true }
             return
         }
 
@@ -207,7 +207,7 @@ final class SensorsViewController: NSViewController {
             text: "\(fans.count) \(fans.count == 1 ? "Fan" : "Fans") · \(VaneFormat.rpm(maxRPM))",
             tint: VaneTheme.fanAccent
         )
-        fanlessLabel.isHidden = true
+        if !fanlessLabel.isHidden { fanlessLabel.isHidden = true }
 
         while fanRowPool.count < fans.count {
             let row = FanDetailRowView()
@@ -218,10 +218,10 @@ final class SensorsViewController: NSViewController {
 
         for i in 0..<fanRowPool.count {
             if i < fans.count {
-                fanRowPool[i].isHidden = false
+                if fanRowPool[i].isHidden { fanRowPool[i].isHidden = false }
                 fanRowPool[i].update(fan: fans[i])
             } else {
-                fanRowPool[i].isHidden = true
+                if !fanRowPool[i].isHidden { fanRowPool[i].isHidden = true }
             }
         }
     }

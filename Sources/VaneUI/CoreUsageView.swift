@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import QuartzCore
 
 /// Pure AppKit / CoreGraphics visualization of Apple Silicon P-cores and E-cores
 /// as crisp side-by-side vertical micro-bars grouped into labeled clusters.
@@ -25,6 +26,12 @@ public final class CoreUsageView: NSView {
     private var cachedColors: CachedColors?
 
     public override var isOpaque: Bool { false }
+
+    public override func makeBackingLayer() -> CALayer {
+        let layer = super.makeBackingLayer()
+        layer.contentsFormat = .RGBA8Uint
+        return layer
+    }
 
     public init() {
         super.init(frame: .zero)
@@ -53,18 +60,21 @@ public final class CoreUsageView: NSView {
         }
 
         for i in 0..<performanceCores.count {
-            let v = CGFloat(max(0.0, min(100.0, performanceCores[i].isFinite ? performanceCores[i] : 0.0)))
-            if !dirty && abs(pBuffer[i] - v) > 0.4 {
+            let raw = max(0.0, min(100.0, performanceCores[i].isFinite ? performanceCores[i] : 0.0))
+            // Quantize to 2% (~0.4pt on 22pt vertical bars) so sub-pixel jitter skips redraws
+            let q = CGFloat((raw * 0.5).rounded() * 2.0)
+            if !dirty && pBuffer[i] != q {
                 dirty = true
             }
-            pBuffer[i] = v
+            pBuffer[i] = q
         }
         for i in 0..<efficiencyCores.count {
-            let v = CGFloat(max(0.0, min(100.0, efficiencyCores[i].isFinite ? efficiencyCores[i] : 0.0)))
-            if !dirty && abs(eBuffer[i] - v) > 0.4 {
+            let raw = max(0.0, min(100.0, efficiencyCores[i].isFinite ? efficiencyCores[i] : 0.0))
+            let q = CGFloat((raw * 0.5).rounded() * 2.0)
+            if !dirty && eBuffer[i] != q {
                 dirty = true
             }
-            eBuffer[i] = v
+            eBuffer[i] = q
         }
 
         pCount = performanceCores.count
@@ -227,12 +237,9 @@ public final class CoreUsageView: NSView {
             let trackRect = CGRect(x: x, y: rect.minY, width: barWidth, height: barAreaHeight)
             let trackPath = CGPath(roundedRect: trackRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
 
-            ctx.saveGState()
-            ctx.addPath(trackPath)
-            ctx.clip()
-
             ctx.setFillColor(palette.trackCG)
-            ctx.fill(trackRect)
+            ctx.addPath(trackPath)
+            ctx.fillPath()
 
             let pct = values[i]
             if pct > 0.5 {
@@ -254,7 +261,6 @@ public final class CoreUsageView: NSView {
                 ctx.addPath(fillPath)
                 ctx.fillPath()
             }
-            ctx.restoreGState()
         }
     }
 }
