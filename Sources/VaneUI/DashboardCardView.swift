@@ -14,6 +14,8 @@ public enum VaneLabels {
         lineBreakMode: NSLineBreakMode = .byTruncatingTail
     ) -> NSTextField {
         let field = Standard8BitLabel(labelWithString: text)
+        field.cachedText = text
+        field.cachedColor = color
         field.font = font
         field.textColor = color
         field.alignment = alignment
@@ -46,17 +48,46 @@ public enum VaneLabels {
         return field
     }
 
-    /// Dirty-checked text setter preventing redundant AppKit text layout invalidation.
+    /// Pure-Swift dirty-checked text setter preventing ObjC `stringValue` bridging and
+    /// redundant AppKit text layout invalidations across ~45 live labels every second.
     @inline(__always)
     public static func set(_ field: NSTextField, _ text: String) {
+        if let fixed = field as? FixedMetricLabel {
+            if fixed.cachedText != text {
+                fixed.cachedText = text
+                fixed.stringValue = text
+            }
+            return
+        }
+        if let std = field as? Standard8BitLabel {
+            if std.cachedText != text {
+                std.cachedText = text
+                std.stringValue = text
+            }
+            return
+        }
         if field.stringValue != text {
             field.stringValue = text
         }
     }
 
-    /// Dirty-checked color setter.
+    /// Pure-Swift dirty-checked color setter avoiding ObjC `textColor` getter overhead.
     @inline(__always)
     public static func setColor(_ field: NSTextField, _ color: NSColor) {
+        if let fixed = field as? FixedMetricLabel {
+            if fixed.cachedColor !== color {
+                fixed.cachedColor = color
+                fixed.textColor = color
+            }
+            return
+        }
+        if let std = field as? Standard8BitLabel {
+            if std.cachedColor !== color {
+                std.cachedColor = color
+                std.textColor = color
+            }
+            return
+        }
         if field.textColor !== color {
             field.textColor = color
         }
@@ -428,9 +459,13 @@ final class LayerBackedEmptyView: NSView {
     }
 }
 
-/// Standard `NSTextField` label using 8-bit `RGBA8Uint` backing stores on XDR displays.
+/// Standard `NSTextField` label using 8-bit `RGBA8Uint` backing stores on XDR displays
+/// with pure-Swift `cachedText` / `cachedColor` dirty-checking.
 @MainActor
 private final class Standard8BitLabel: NSTextField {
+    var cachedText: String = ""
+    var cachedColor: NSColor?
+
     override func makeBackingLayer() -> CALayer {
         let layer = super.makeBackingLayer()
         layer.contentsFormat = .RGBA8Uint
@@ -452,11 +487,15 @@ private final class Standard8BitImageView: NSImageView {
 /// when text updates on 1 Hz telemetry ticks, avoiding full-window layout walks.
 @MainActor
 public final class FixedMetricLabel: NSTextField {
+    var cachedText: String = ""
+    var cachedColor: NSColor?
+
     public override func makeBackingLayer() -> CALayer {
         let layer = super.makeBackingLayer()
         layer.contentsFormat = .RGBA8Uint
         return layer
     }
+
     private let fixedWidth: CGFloat?
     private let fixedHeight: CGFloat
     private let alwaysSuppressInvalidation: Bool
@@ -470,6 +509,8 @@ public final class FixedMetricLabel: NSTextField {
         fixedWidth: CGFloat?,
         alwaysSuppressInvalidation: Bool = true
     ) {
+        self.cachedText = text
+        self.cachedColor = color
         self.fixedWidth = fixedWidth
         self.fixedHeight = ceil(font.ascender - font.descender + font.leading) + 1.0
         self.alwaysSuppressInvalidation = alwaysSuppressInvalidation

@@ -44,6 +44,10 @@ public enum VaneTheme {
         NSColor(srgbRed: r / 255.0, green: g / 255.0, blue: b / 255.0, alpha: a)
     }
 
+    private static func srgbWhite(_ w: CGFloat, alpha: CGFloat) -> NSColor {
+        NSColor(srgbRed: w, green: w, blue: w, alpha: alpha)
+    }
+
     // MARK: - Surfaces & Borders
 
     /// Subtle tint applied behind cards over the NSVisualEffectView vibrancy backdrop.
@@ -54,50 +58,50 @@ public enum VaneTheme {
 
     /// Elevated translucent card background.
     public static let cardBackground = dynamicColor(
-        dark: NSColor(white: 1.0, alpha: 0.055),
-        light: NSColor(white: 1.0, alpha: 0.76)
+        dark: srgbWhite(1.0, alpha: 0.055),
+        light: srgbWhite(1.0, alpha: 0.76)
     )
 
     /// Slightly stronger surface for hovered/selected controls and tab bar pill wells.
     public static let controlWell = dynamicColor(
-        dark: NSColor(white: 1.0, alpha: 0.075),
-        light: NSColor(white: 0.0, alpha: 0.055)
+        dark: srgbWhite(1.0, alpha: 0.075),
+        light: srgbWhite(0.0, alpha: 0.055)
     )
 
     /// Active pill tab fill.
     public static let activeTabBackground = dynamicColor(
-        dark: NSColor(white: 1.0, alpha: 0.14),
-        light: NSColor(white: 1.0, alpha: 0.96)
+        dark: srgbWhite(1.0, alpha: 0.14),
+        light: srgbWhite(1.0, alpha: 0.96)
     )
 
     /// Crisp subtle card border.
     public static let cardBorder = dynamicColor(
-        dark: NSColor(white: 1.0, alpha: 0.105),
-        light: NSColor(white: 0.0, alpha: 0.085)
+        dark: srgbWhite(1.0, alpha: 0.105),
+        light: srgbWhite(0.0, alpha: 0.085)
     )
 
     /// Hairline divider between sections or header and body.
     public static let divider = dynamicColor(
-        dark: NSColor(white: 1.0, alpha: 0.09),
-        light: NSColor(white: 0.0, alpha: 0.08)
+        dark: srgbWhite(1.0, alpha: 0.09),
+        light: srgbWhite(0.0, alpha: 0.08)
     )
 
     /// Track fill for segmented progress bars and core meters.
     public static let barTrack = dynamicColor(
-        dark: NSColor(white: 1.0, alpha: 0.09),
-        light: NSColor(white: 0.0, alpha: 0.075)
+        dark: srgbWhite(1.0, alpha: 0.09),
+        light: srgbWhite(0.0, alpha: 0.075)
     )
 
     /// Subtle horizontal gridlines inside sparklines.
     public static let sparklineGrid = dynamicColor(
-        dark: NSColor(white: 1.0, alpha: 0.06),
-        light: NSColor(white: 0.0, alpha: 0.06)
+        dark: srgbWhite(1.0, alpha: 0.06),
+        light: srgbWhite(0.0, alpha: 0.06)
     )
 
     /// Alternate table row tint for Processes & Sensors lists.
     public static let rowHighlight = dynamicColor(
-        dark: NSColor(white: 1.0, alpha: 0.035),
-        light: NSColor(white: 0.0, alpha: 0.028)
+        dark: srgbWhite(1.0, alpha: 0.035),
+        light: srgbWhite(0.0, alpha: 0.028)
     )
 
     // MARK: - Text Colors

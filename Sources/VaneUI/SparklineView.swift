@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import CoreText
 import QuartzCore
 import VaneCore
 
@@ -9,7 +10,7 @@ import VaneCore
 @MainActor
 public final class SparklineView: NSView {
     public static let maxCapacity = 64
-    private static let colorSpace = CGColorSpaceCreateDeviceRGB()
+    private static let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
     private struct CachedDrawingResources {
         let isDark: Bool
@@ -21,7 +22,7 @@ public final class SparklineView: NSView {
         let primaryGradient: CGGradient?
         let secondaryStrokeCG: CGColor?
         let secondaryGradient: CGGradient?
-        let scaleAttrs: [NSAttributedString.Key: Any]
+        let scaleCFAttrs: CFDictionary
     }
 
     // Pre-allocated sample buffers (reused in place, zero per-tick allocations)
@@ -31,7 +32,9 @@ public final class SparklineView: NSView {
     private var secondaryCount: Int = 0
     private var cachedResources: CachedDrawingResources?
     private var lastScaleMax: CGFloat = -1
-    private var lastScaleText: NSString = ""
+    private var lastScaleLine: CTLine?
+    private var lastScaleWidth: CGFloat = 0
+    private var lastScaleAscent: CGFloat = 0
     private var lastDrawnPrimaryConstant: CGFloat?
     private var lastDrawnSecondaryConstant: CGFloat?
 
@@ -296,6 +299,8 @@ public final class SparklineView: NSView {
     public override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         cachedResources = nil
+        lastScaleMax = -1
+        lastScaleLine = nil
         needsDisplay = true
     }
 
@@ -313,12 +318,14 @@ public final class SparklineView: NSView {
         var primaryGradient: CGGradient?
         var secondaryStrokeCG: CGColor?
         var secondaryGradient: CGGradient?
+        var tertiaryCG: CGColor!
 
         appearance.performAsCurrentDrawingAppearance {
             subtleBgCG = (isDark
-                ? NSColor(white: 1.0, alpha: 0.025)
-                : NSColor(white: 0.0, alpha: 0.022)).cgColor
+                ? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.025)
+                : NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 0.022)).cgColor
             gridCG = VaneTheme.sparklineGrid.cgColor
+            tertiaryCG = VaneTheme.tertiaryText.cgColor
 
             let pBase = primaryColor.cgColor
             primaryStrokeCG = pBase
@@ -346,6 +353,11 @@ public final class SparklineView: NSView {
             }
         }
 
+        let cfAttrs = [
+            kCTFontAttributeName: VaneTheme.metricMicroFont as CTFont,
+            kCTForegroundColorAttributeName: tertiaryCG as Any
+        ] as CFDictionary
+
         let built = CachedDrawingResources(
             isDark: isDark,
             subtleBgCG: subtleBgCG,
@@ -356,10 +368,7 @@ public final class SparklineView: NSView {
             primaryGradient: primaryGradient,
             secondaryStrokeCG: secondaryStrokeCG,
             secondaryGradient: secondaryGradient,
-            scaleAttrs: [
-                .font: VaneTheme.metricMicroFont,
-                .foregroundColor: VaneTheme.tertiaryText
-            ]
+            scaleCFAttrs: cfAttrs
         )
         cachedResources = built
         return built
@@ -445,15 +454,30 @@ public final class SparklineView: NSView {
             ctx.strokePath()
         }
 
-        // Optional subtle top-right auto-scale indicator (cached when yMax unchanged)
+        // Optional subtle top-right auto-scale indicator via cached CoreText CTLine
         if fixedMax == nil, let formatter = autoScaleFormatter {
-            if abs(yMax - lastScaleMax) > 1.0 {
+            if abs(yMax - lastScaleMax) > 1.0 || lastScaleLine == nil {
                 lastScaleMax = yMax
-                lastScaleText = formatter(yMax) as NSString
+                let str = formatter(yMax) as CFString
+                if let attrStr = CFAttributedStringCreate(kCFAllocatorDefault, str, res.scaleCFAttrs) {
+                    let line = CTLineCreateWithAttributedString(attrStr)
+                    var ascent: CGFloat = 0
+                    var descent: CGFloat = 0
+                    var leading: CGFloat = 0
+                    let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+                    lastScaleLine = line
+                    lastScaleWidth = width
+                    lastScaleAscent = ascent
+                }
             }
-            let size = lastScaleText.size(withAttributes: res.scaleAttrs)
-            let origin = CGPoint(x: rect.maxX - size.width - 4, y: rect.maxY - size.height - 1)
-            lastScaleText.draw(at: origin, withAttributes: res.scaleAttrs)
+            if let line = lastScaleLine {
+                ctx.textMatrix = .identity
+                ctx.textPosition = CGPoint(
+                    x: rect.maxX - lastScaleWidth - 4.0,
+                    y: rect.maxY - lastScaleAscent - 2.0
+                )
+                CTLineDraw(line, ctx)
+            }
         }
 
         ctx.restoreGState()

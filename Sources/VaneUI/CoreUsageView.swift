@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import CoreText
 import QuartzCore
 
 /// Pure AppKit / CoreGraphics visualization of Apple Silicon P-cores and E-cores
@@ -7,6 +8,12 @@ import QuartzCore
 /// Dynamically adapts to any Apple Silicon topology (e.g. 4P+4E, 12P+4E, 16P+8E).
 @MainActor
 public final class CoreUsageView: NSView {
+    private struct CachedLine {
+        let line: CTLine
+        let width: CGFloat
+        let ascent: CGFloat
+    }
+
     private struct CachedColors {
         let isDark: Bool
         let trackCG: CGColor
@@ -14,9 +21,9 @@ public final class CoreUsageView: NSView {
         let eCoreCG: CGColor
         let warmCG: CGColor
         let alertCG: CGColor
-        let leftAttrs: [NSAttributedString.Key: Any]
-        let pRightAttrs: [NSAttributedString.Key: Any]
-        let eRightAttrs: [NSAttributedString.Key: Any]
+        let leftCFAttrs: CFDictionary
+        let pRightCFAttrs: CFDictionary
+        let eRightCFAttrs: CFDictionary
     }
 
     private var pBuffer: [CGFloat] = []
@@ -24,6 +31,9 @@ public final class CoreUsageView: NSView {
     private var pCount: Int = 0
     private var eCount: Int = 0
     private var cachedColors: CachedColors?
+    private var headerLineCache: [String: CachedLine] = [:]
+    private var pAvgLineCache: [Int: CachedLine] = [:]
+    private var eAvgLineCache: [Int: CachedLine] = [:]
 
     public override var isOpaque: Bool { false }
 
@@ -88,6 +98,9 @@ public final class CoreUsageView: NSView {
     public override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         cachedColors = nil
+        headerLineCache.removeAll(keepingCapacity: true)
+        pAvgLineCache.removeAll(keepingCapacity: true)
+        eAvgLineCache.removeAll(keepingCapacity: true)
         needsDisplay = true
     }
 
@@ -96,18 +109,29 @@ public final class CoreUsageView: NSView {
         if let cached = cachedColors, cached.isDark == isDark {
             return cached
         }
+        headerLineCache.removeAll(keepingCapacity: true)
+        pAvgLineCache.removeAll(keepingCapacity: true)
+        eAvgLineCache.removeAll(keepingCapacity: true)
+
         var trackCG: CGColor!
         var pCoreCG: CGColor!
         var eCoreCG: CGColor!
         var warmCG: CGColor!
         var alertCG: CGColor!
+        var tertiaryCG: CGColor!
         appearance.performAsCurrentDrawingAppearance {
             trackCG = VaneTheme.barTrack.cgColor
             pCoreCG = VaneTheme.pCore.cgColor
             eCoreCG = VaneTheme.eCore.cgColor
             warmCG = VaneTheme.warm.cgColor
             alertCG = VaneTheme.alert.cgColor
+            tertiaryCG = VaneTheme.tertiaryText.cgColor
         }
+        let font = VaneTheme.metricMicroFont as CTFont
+        let leftCF = [kCTFontAttributeName: font, kCTForegroundColorAttributeName: tertiaryCG as Any] as CFDictionary
+        let pRightCF = [kCTFontAttributeName: font, kCTForegroundColorAttributeName: pCoreCG as Any] as CFDictionary
+        let eRightCF = [kCTFontAttributeName: font, kCTForegroundColorAttributeName: eCoreCG as Any] as CFDictionary
+
         let built = CachedColors(
             isDark: isDark,
             trackCG: trackCG,
@@ -115,12 +139,43 @@ public final class CoreUsageView: NSView {
             eCoreCG: eCoreCG,
             warmCG: warmCG,
             alertCG: alertCG,
-            leftAttrs: [.font: VaneTheme.metricMicroFont, .foregroundColor: VaneTheme.tertiaryText],
-            pRightAttrs: [.font: VaneTheme.metricMicroFont, .foregroundColor: VaneTheme.pCore],
-            eRightAttrs: [.font: VaneTheme.metricMicroFont, .foregroundColor: VaneTheme.eCore]
+            leftCFAttrs: leftCF,
+            pRightCFAttrs: pRightCF,
+            eRightCFAttrs: eRightCF
         )
         cachedColors = built
         return built
+    }
+
+    private func makeCTLine(_ text: String, attrs: CFDictionary) -> CachedLine? {
+        guard let attrStr = CFAttributedStringCreate(kCFAllocatorDefault, text as CFString, attrs) else { return nil }
+        let line = CTLineCreateWithAttributedString(attrStr)
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        var leading: CGFloat = 0
+        let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+        return CachedLine(line: line, width: width, ascent: ascent)
+    }
+
+    private func cachedHeaderLine(_ key: String, attrs: CFDictionary) -> CachedLine? {
+        if let existing = headerLineCache[key] { return existing }
+        guard let built = makeCTLine(key, attrs: attrs) else { return nil }
+        headerLineCache[key] = built
+        return built
+    }
+
+    private func cachedAvgLine(_ avg: Int, isPerformance: Bool, attrs: CFDictionary) -> CachedLine? {
+        if isPerformance {
+            if let existing = pAvgLineCache[avg] { return existing }
+            guard let built = makeCTLine("\(avg)%", attrs: attrs) else { return nil }
+            pAvgLineCache[avg] = built
+            return built
+        } else {
+            if let existing = eAvgLineCache[avg] { return existing }
+            guard let built = makeCTLine("\(avg)%", attrs: attrs) else { return nil }
+            eAvgLineCache[avg] = built
+            return built
+        }
     }
 
     public override func draw(_ dirtyRect: NSRect) {
@@ -157,7 +212,8 @@ public final class CoreUsageView: NSView {
                 count: pCount,
                 values: pBuffer,
                 baseCG: palette.pCoreCG,
-                rightAttrs: palette.pRightAttrs,
+                isPerformance: true,
+                rightCFAttrs: palette.pRightCFAttrs,
                 palette: palette
             )
             drawCluster(
@@ -168,7 +224,8 @@ public final class CoreUsageView: NSView {
                 count: eCount,
                 values: eBuffer,
                 baseCG: palette.eCoreCG,
-                rightAttrs: palette.eRightAttrs,
+                isPerformance: false,
+                rightCFAttrs: palette.eRightCFAttrs,
                 palette: palette
             )
         } else if pCount > 0 {
@@ -180,7 +237,8 @@ public final class CoreUsageView: NSView {
                 count: pCount,
                 values: pBuffer,
                 baseCG: palette.pCoreCG,
-                rightAttrs: palette.pRightAttrs,
+                isPerformance: true,
+                rightCFAttrs: palette.pRightCFAttrs,
                 palette: palette
             )
         } else {
@@ -192,7 +250,8 @@ public final class CoreUsageView: NSView {
                 count: eCount,
                 values: eBuffer,
                 baseCG: palette.eCoreCG,
-                rightAttrs: palette.eRightAttrs,
+                isPerformance: false,
+                rightCFAttrs: palette.eRightCFAttrs,
                 palette: palette
             )
         }
@@ -206,7 +265,8 @@ public final class CoreUsageView: NSView {
         count: Int,
         values: [CGFloat],
         baseCG: CGColor,
-        rightAttrs: [NSAttributedString.Key: Any],
+        isPerformance: Bool,
+        rightCFAttrs: CFDictionary,
         palette: CachedColors
     ) {
         guard count > 0, rect.width > 8 else { return }
@@ -215,16 +275,21 @@ public final class CoreUsageView: NSView {
         for i in 0..<count {
             sum += values[i]
         }
-        let avg = Int((sum / CGFloat(count)).rounded())
+        let avg = max(0, min(100, Int((sum / CGFloat(count)).rounded())))
 
-        let headerY = rect.maxY - 12.0
-        let labelText = (rect.width >= 68 ? "\(title) · \(count)" : "\(title.prefix(1))·\(count)") as NSString
-        let avgText = "\(avg)%" as NSString
-        let avgSize = avgText.size(withAttributes: rightAttrs)
+        let labelKey = rect.width >= 68 ? "\(title) · \(count)" : "\(title.prefix(1))·\(count)"
+        ctx.textMatrix = .identity
 
-        labelText.draw(at: CGPoint(x: rect.minX, y: headerY), withAttributes: palette.leftAttrs)
-        if rect.width >= avgSize.width + 24 {
-            avgText.draw(at: CGPoint(x: rect.maxX - avgSize.width, y: headerY), withAttributes: rightAttrs)
+        if let headerLine = cachedHeaderLine(labelKey, attrs: palette.leftCFAttrs) {
+            let baselineY = rect.maxY - headerLine.ascent - 2.0
+            ctx.textPosition = CGPoint(x: rect.minX, y: baselineY)
+            CTLineDraw(headerLine.line, ctx)
+
+            if let avgLine = cachedAvgLine(avg, isPerformance: isPerformance, attrs: rightCFAttrs),
+               rect.width >= avgLine.width + 24 {
+                ctx.textPosition = CGPoint(x: rect.maxX - avgLine.width, y: baselineY)
+                CTLineDraw(avgLine.line, ctx)
+            }
         }
 
         let barGap: CGFloat = count > 10 ? 2.5 : 3.5
