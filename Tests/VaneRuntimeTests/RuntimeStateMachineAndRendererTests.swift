@@ -19,12 +19,10 @@ final class RuntimeStateMachineAndRendererTests: XCTestCase {
         XCTAssertEqual(plan.metricMask, [.cpuSummary, .memory])
         XCTAssertFalse(plan.metricMask.contains(.cpuPerCore))
         XCTAssertFalse(plan.metricMask.contains(.processes))
-        XCTAssertFalse(plan.metricMask.contains(.bluetooth))
         XCTAssertFalse(plan.metricMask.contains(.diskSpace))
         XCTAssertFalse(plan.metricMask.contains(.diskIO))
         XCTAssertFalse(plan.metricMask.contains(.networkDetails))
         XCTAssertFalse(plan.shouldSampleProcesses)
-        XCTAssertNil(plan.bluetoothRefreshIntervalSeconds)
     }
 
     func testMenubarOnlyMaskTracksExactEnabledModules() {
@@ -80,16 +78,14 @@ final class RuntimeStateMachineAndRendererTests: XCTestCase {
             idleCadenceSeconds: 3
         )
 
-        // Overview: full dashboard, throttled Bluetooth (~15s), NO processes
+        // Overview: full dashboard, NO processes
         let overview = RuntimeStateMachine.computePlan(for: .panelOpen(activeTab: .overview), settings: settings)
         XCTAssertTrue(overview.isTimerActive)
         XCTAssertEqual(overview.intervalSeconds, 1)
         XCTAssertEqual(overview.leewayMilliseconds, 100)
         XCTAssertEqual(overview.metricMask, MetricMask.overviewDashboard)
         XCTAssertFalse(overview.metricMask.contains(.processes))
-        XCTAssertFalse(overview.metricMask.contains(.bluetooth))
         XCTAssertFalse(overview.shouldSampleProcesses)
-        XCTAssertEqual(overview.bluetoothRefreshIntervalSeconds, 15.0)
 
         // Processes: `.processes` + lightweight summary metrics for header/menu bar
         let processes = RuntimeStateMachine.computePlan(for: .panelOpen(activeTab: .processes), settings: settings)
@@ -97,7 +93,6 @@ final class RuntimeStateMachineAndRendererTests: XCTestCase {
         XCTAssertEqual(processes.metricMask, [.cpuSummary, .memory, .processes])
         XCTAssertFalse(processes.metricMask.contains(.cpuPerCore))
         XCTAssertFalse(processes.metricMask.contains(.diskSpace))
-        XCTAssertNil(processes.bluetoothRefreshIntervalSeconds)
 
         // Sensors: fans, thermals, battery + enabled menu bar metrics
         let sensors = RuntimeStateMachine.computePlan(for: .panelOpen(activeTab: .sensors), settings: settings)
@@ -123,16 +118,10 @@ final class RuntimeStateMachineAndRendererTests: XCTestCase {
         XCTAssertTrue(openTx.shouldTriggerImmediateTick)
         XCTAssertFalse(openTx.shouldTeardownPanelUI)
 
-        // Bluetooth due immediately on overview open, then throttled for 15s
-        XCTAssertTrue(machine.consumeBluetoothRefreshIfDue(now: 100.0))
-        XCTAssertFalse(machine.consumeBluetoothRefreshIfDue(now: 110.0))
-        XCTAssertTrue(machine.consumeBluetoothRefreshIfDue(now: 115.0))
-
         // Switch to Processes, then Sensors -> releases process buffers; leaving Sensors -> releases IOHID buffers
         let toProc = machine.selectTab(.processes)
         XCTAssertTrue(toProc.shouldTriggerImmediateTick)
         XCTAssertFalse(toProc.shouldReleaseTransientBuffers)
-        XCTAssertFalse(machine.consumeBluetoothRefreshIfDue(now: 200.0))
 
         let toSensors = machine.selectTab(.sensors)
         XCTAssertTrue(toSensors.shouldReleaseTransientBuffers)

@@ -13,7 +13,6 @@ public enum MetricsDumper {
 
         _ = engine.sample(mask: .overviewDashboard)
         let snapshot = engine.sample(mask: .sensorsTab)
-        let bluetooth = engine.sampleBluetooth()
         let processes = engine.sampleProcesses(sortBy: .cpu, limit: 10, filter: "")
         let topo = engine.hardwareTopology
 
@@ -60,6 +59,7 @@ public enum MetricsDumper {
             ],
             "disk": [
                 "volume": snapshot.disk.volumeName,
+                "availableGB": round1(Double(snapshot.disk.availableBytes) / 1_073_741_824.0),
                 "usedGB": round1(Double(snapshot.disk.usedBytes) / 1_073_741_824.0),
                 "totalGB": round1(Double(snapshot.disk.totalBytes) / 1_073_741_824.0),
                 "readMBs": round2(snapshot.disk.readBytesPerSecond / 1_048_576.0),
@@ -95,7 +95,6 @@ public enum MetricsDumper {
                 "healthPercent": round1(snapshot.battery.healthPercent),
                 "cycles": snapshot.battery.cycleCount
             ],
-            "bluetoothCount": bluetooth.count,
             "topProcesses": processes.prefix(5).map { [
                 "pid": Int($0.pid),
                 "name": $0.name,

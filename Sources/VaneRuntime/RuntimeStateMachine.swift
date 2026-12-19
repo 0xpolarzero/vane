@@ -30,7 +30,6 @@ public struct RuntimeTickPlan: Sendable, Equatable {
     public let leewayMilliseconds: Int
     public let metricMask: MetricMask
     public let shouldSampleProcesses: Bool
-    public let bluetoothRefreshIntervalSeconds: TimeInterval?
 
     public var dispatchInterval: DispatchTimeInterval {
         .seconds(max(1, intervalSeconds))
@@ -46,8 +45,7 @@ public struct RuntimeTickPlan: Sendable, Equatable {
         intervalSeconds: Int,
         leewayMilliseconds: Int,
         metricMask: MetricMask,
-        shouldSampleProcesses: Bool,
-        bluetoothRefreshIntervalSeconds: TimeInterval?
+        shouldSampleProcesses: Bool
     ) {
         self.state = state
         self.isTimerActive = isTimerActive
@@ -55,7 +53,6 @@ public struct RuntimeTickPlan: Sendable, Equatable {
         self.leewayMilliseconds = leewayMilliseconds
         self.metricMask = metricMask
         self.shouldSampleProcesses = shouldSampleProcesses
-        self.bluetoothRefreshIntervalSeconds = bluetoothRefreshIntervalSeconds
     }
 }
 
@@ -75,17 +72,15 @@ public struct RuntimeTransitionResult: Sendable, Equatable {
 }
 
 /// Pure, deterministic state machine governing Vane's adaptive telemetry masks, timer cadences,
-/// Bluetooth throttling, sleep/wake transitions, and panel teardown lifecycle.
+/// sleep/wake transitions, and panel teardown lifecycle.
 public struct RuntimeStateMachine: Sendable {
     public static let idleLeewayMilliseconds = 500
     public static let activeLeewayMilliseconds = 100
-    public static let overviewBluetoothIntervalSeconds: TimeInterval = 15.0
 
     public private(set) var state: RuntimeState
     public private(set) var settings: VaneSettings
     public private(set) var isPinned: Bool
     private var stateBeforeSleep: RuntimeState
-    private var lastBluetoothSampleTime: TimeInterval = -.infinity
 
     public init(
         initialState: RuntimeState = .menubarOnly,
@@ -119,8 +114,7 @@ public struct RuntimeStateMachine: Sendable {
                 intervalSeconds: settings.idleCadenceSeconds,
                 leewayMilliseconds: idleLeewayMilliseconds,
                 metricMask: [],
-                shouldSampleProcesses: false,
-                bluetoothRefreshIntervalSeconds: nil
+                shouldSampleProcesses: false
             )
 
         case .menubarOnly:
@@ -131,15 +125,14 @@ public struct RuntimeStateMachine: Sendable {
                 intervalSeconds: settings.idleCadenceSeconds,
                 leewayMilliseconds: idleLeewayMilliseconds,
                 metricMask: idleMask,
-                shouldSampleProcesses: false,
-                bluetoothRefreshIntervalSeconds: nil
+                shouldSampleProcesses: false
             )
 
         case .panelOpen(let activeTab):
             let activeCadence = settings.activeCadenceSeconds
             switch activeTab {
             case .overview:
-                // Full dashboard telemetry (excludes `.processes` and lazy `.bluetooth`).
+                // Full dashboard telemetry (excludes `.processes`).
                 let mask = MetricMask.overviewDashboard.union(idleMask)
                 return RuntimeTickPlan(
                     state: .panelOpen(activeTab: .overview),
@@ -147,8 +140,7 @@ public struct RuntimeStateMachine: Sendable {
                     intervalSeconds: activeCadence,
                     leewayMilliseconds: activeLeewayMilliseconds,
                     metricMask: mask,
-                    shouldSampleProcesses: false,
-                    bluetoothRefreshIntervalSeconds: overviewBluetoothIntervalSeconds
+                    shouldSampleProcesses: false
                 )
 
             case .processes:
@@ -161,8 +153,7 @@ public struct RuntimeStateMachine: Sendable {
                     intervalSeconds: activeCadence,
                     leewayMilliseconds: activeLeewayMilliseconds,
                     metricMask: mask,
-                    shouldSampleProcesses: true,
-                    bluetoothRefreshIntervalSeconds: nil
+                    shouldSampleProcesses: true
                 )
 
             case .sensors:
@@ -174,8 +165,7 @@ public struct RuntimeStateMachine: Sendable {
                     intervalSeconds: activeCadence,
                     leewayMilliseconds: activeLeewayMilliseconds,
                     metricMask: mask,
-                    shouldSampleProcesses: false,
-                    bluetoothRefreshIntervalSeconds: nil
+                    shouldSampleProcesses: false
                 )
 
             case .settings:
@@ -187,8 +177,7 @@ public struct RuntimeStateMachine: Sendable {
                     intervalSeconds: activeCadence,
                     leewayMilliseconds: activeLeewayMilliseconds,
                     metricMask: idleMask,
-                    shouldSampleProcesses: false,
-                    bluetoothRefreshIntervalSeconds: nil
+                    shouldSampleProcesses: false
                 )
             }
         }
@@ -200,9 +189,6 @@ public struct RuntimeStateMachine: Sendable {
         let previous = state
         state = .panelOpen(activeTab: tab)
         stateBeforeSleep = state
-        if tab == .overview && previous.activeTab != .overview {
-            lastBluetoothSampleTime = -.infinity
-        }
         let plan = currentPlan
         return RuntimeTransitionResult(
             previousState: previous,
@@ -240,9 +226,6 @@ public struct RuntimeStateMachine: Sendable {
             || (currentTab == .sensors && tab != .sensors)
         state = .panelOpen(activeTab: tab)
         stateBeforeSleep = state
-        if tab == .overview {
-            lastBluetoothSampleTime = -.infinity
-        }
         let plan = currentPlan
         return RuntimeTransitionResult(
             previousState: previous,
@@ -288,7 +271,6 @@ public struct RuntimeStateMachine: Sendable {
             state = .menubarOnly
         }
         stateBeforeSleep = .menubarOnly
-        lastBluetoothSampleTime = -.infinity
 
         return RuntimeTransitionResult(
             previousState: previous,
@@ -323,7 +305,6 @@ public struct RuntimeStateMachine: Sendable {
         let closingUnpinned = previous.isPanelOpen && !isPinned
         stateBeforeSleep = closingUnpinned ? .menubarOnly : previous
         state = .sleeping
-        lastBluetoothSampleTime = -.infinity
 
         return RuntimeTransitionResult(
             previousState: previous,
@@ -355,7 +336,6 @@ public struct RuntimeStateMachine: Sendable {
         }
 
         state = stateBeforeSleep == .sleeping ? .menubarOnly : stateBeforeSleep
-        lastBluetoothSampleTime = -.infinity
         let plan = currentPlan
 
         return RuntimeTransitionResult(
@@ -391,18 +371,5 @@ public struct RuntimeStateMachine: Sendable {
             shouldReleaseTransientBuffers: false,
             shouldCloseUnpinnedPanel: false
         )
-    }
-
-    /// Returns `true` when lazy Bluetooth peripheral telemetry should be refreshed on this tick
-    /// (throttled to ~10s strictly while on `.panelOpen(.overview)`).
-    public mutating func consumeBluetoothRefreshIfDue(now: TimeInterval) -> Bool {
-        guard let interval = currentPlan.bluetoothRefreshIntervalSeconds else {
-            return false
-        }
-        if now - lastBluetoothSampleTime >= interval {
-            lastBluetoothSampleTime = now
-            return true
-        }
-        return false
     }
 }

@@ -452,17 +452,14 @@ public final class VaneRuntimeController {
             plan: RuntimeTickPlan,
             settings: VaneSettings,
             isDark: Bool,
-            shouldSampleBluetooth: Bool,
             sortKey: ProcessSortKey,
             filter: String
         ) in
             let plan = state.stateMachine.currentPlan
-            let shouldBT = state.stateMachine.consumeBluetoothRefreshIfDue(now: now)
             return (
                 plan: plan,
                 settings: state.stateMachine.settings,
                 isDark: state.isDarkAppearance,
-                shouldSampleBluetooth: shouldBT,
                 sortKey: state.processSortKey,
                 filter: state.processFilter
             )
@@ -483,7 +480,6 @@ public final class VaneRuntimeController {
 
         // 3. Panel-specific lazy sampling (ZERO work in `.menubarOnly` idle state!).
         var processes: [ProcessSample]? = nil
-        var bluetooth: [BluetoothDeviceReading]? = nil
         var history: TelemetryHistory? = nil
 
         if plan.state.isPanelOpen {
@@ -494,9 +490,6 @@ public final class VaneRuntimeController {
                     limit: 80,
                     filter: tickContext.filter
                 )
-            }
-            if tickContext.shouldSampleBluetooth {
-                bluetooth = engine.sampleBluetooth()
             }
         }
 
@@ -515,7 +508,6 @@ public final class VaneRuntimeController {
         guard needsMainDispatch else { return }
 
         let finalProcesses = processes
-        let finalBluetooth = bluetooth
         let finalHistory = history
         let panelOpen = plan.state.isPanelOpen
 
@@ -531,9 +523,6 @@ public final class VaneRuntimeController {
                     }
                     if let finalProcesses {
                         self.panelController.updateProcesses(finalProcesses)
-                    }
-                    if let finalBluetooth {
-                        self.panelController.updateBluetooth(finalBluetooth)
                     }
                 }
             }

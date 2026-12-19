@@ -5,7 +5,7 @@ import VaneUI
 
 /// Automated visual QA runner triggered ONLY by `--capture-screenshots <output-dir>`.
 /// Opens the real live floating window with real Apple Silicon telemetry, lets multiple live ticks
-/// populate sparklines, process deltas, and Bluetooth/sensor readings, then renders crisp Retina PNG
+/// populate sparklines, process deltas, and sensor readings, then renders crisp Retina PNG
 /// screenshots for Overview, Processes, Sensors, and Settings in both Dark and Light mode.
 @MainActor
 public enum ScreenshotRunner {
@@ -45,16 +45,12 @@ public enum ScreenshotRunner {
         DispatchQueue.global(qos: .userInitiated).async {
             var latestSnapshot = TelemetrySnapshot.empty
             var latestProcesses: [ProcessSample] = []
-            var latestBluetooth: [BluetoothDeviceReading] = []
 
             let tickCount = 6
             for tick in 0..<tickCount {
                 latestSnapshot = engine.sample(mask: .overviewDashboard)
                 if tick == 0 || tick == tickCount - 1 {
                     latestProcesses = engine.sampleProcesses(sortBy: .cpu, limit: 80, filter: "")
-                }
-                if tick == tickCount - 1 {
-                    latestBluetooth = engine.sampleBluetooth()
                 }
                 if tick < tickCount - 1 {
                     Thread.sleep(forTimeInterval: 0.28)
@@ -68,7 +64,6 @@ public enum ScreenshotRunner {
             let latestHistory = engine.history
             let snapshotCopy = latestSnapshot
             let processesCopy = latestProcesses
-            let bluetoothCopy = latestBluetooth
 
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
@@ -77,7 +72,6 @@ public enum ScreenshotRunner {
                         snapshot: snapshotCopy,
                         history: latestHistory,
                         processes: processesCopy,
-                        bluetooth: bluetoothCopy,
                         outputURL: outputURL
                     )
                     panelController.teardown()
@@ -92,7 +86,6 @@ public enum ScreenshotRunner {
         snapshot: TelemetrySnapshot,
         history: TelemetryHistory,
         processes: [ProcessSample],
-        bluetooth: [BluetoothDeviceReading],
         outputURL: URL
     ) {
         for theme in captureThemes {
@@ -104,7 +97,6 @@ public enum ScreenshotRunner {
                 panelController.selectTab(item.tab)
                 panelController.update(snapshot: snapshot, history: history)
                 panelController.updateProcesses(processes)
-                panelController.updateBluetooth(bluetooth)
 
                 // Let AppKit process layout, table reloads, and appearance propagation cleanly.
                 RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.08))
