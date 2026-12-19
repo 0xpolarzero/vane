@@ -8,7 +8,7 @@ public enum VaneTheme {
     // MARK: - Panel Geometry
 
     public static let panelWidth: CGFloat = 540
-    public static let panelHeight: CGFloat = 716
+    public static let panelHeight: CGFloat = 644
     public static let headerHeight: CGFloat = 46
     public static let outerPadding: CGFloat = 11
     public static let cardSpacing: CGFloat = 9
@@ -215,12 +215,14 @@ public enum VaneTheme {
         light: rgba(2, 132, 199)
     )
 
-    public static let bluetoothAccent = dynamicColor(
-        dark: rgba(96, 165, 250),
-        light: rgba(37, 99, 235)
-    )
-
     // MARK: - Value-to-Color Helpers
+
+    public static func storageRemainingColor(freePercent: Double) -> NSColor {
+        if freePercent < 8.0 { return alert }
+        if freePercent < 15.0 { return warm }
+        if freePercent < 20.0 { return cpuAccent }
+        return nominal
+    }
 
     public static func thermalColor(celsius: Double) -> NSColor {
         if celsius >= 90.0 { return alert }

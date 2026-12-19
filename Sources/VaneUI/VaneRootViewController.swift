@@ -28,7 +28,6 @@ public final class VaneRootViewController: NSViewController {
     private var lastSnapshot: TelemetrySnapshot = .empty
     private var lastHistory: TelemetryHistory = TelemetryHistory()
     private var lastProcesses: [ProcessSample] = []
-    private var lastBluetooth: [BluetoothDeviceReading] = []
     private var hasReceivedSnapshot: Bool = false
 
     // Chrome subviews
@@ -319,7 +318,6 @@ public final class VaneRootViewController: NSViewController {
             if hasReceivedSnapshot {
                 overviewVC?.update(snapshot: lastSnapshot, history: lastHistory)
             }
-            overviewVC?.updateBluetooth(lastBluetooth)
         case .processes:
             processesVC?.updateProcesses(lastProcesses)
         case .sensors:
@@ -353,13 +351,6 @@ public final class VaneRootViewController: NSViewController {
         lastProcesses = processes
         if activeTab == .processes {
             processesVC?.updateProcesses(processes)
-        }
-    }
-
-    func updateBluetooth(_ devices: [BluetoothDeviceReading]) {
-        lastBluetooth = devices
-        if activeTab == .overview {
-            overviewVC?.updateBluetooth(devices)
         }
     }
 

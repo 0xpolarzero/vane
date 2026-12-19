@@ -47,25 +47,29 @@ final class OverviewViewController: NSViewController {
 
     // MARK: - Disk Card Controls
     private var diskCard: DashboardCardView!
-    private var diskUsageLabel: NSTextField!
-    private var diskPercentLabel: NSTextField!
+    private var diskRemainingLabel: NSTextField!
+    private var diskRemainingPercentLabel: NSTextField!
     private var diskBar: SegmentedBarView!
-    private var diskAvailLabel: NSTextField!
+    private var diskUsedDetailLabel: NSTextField!
     private var diskPurgeableLabel: NSTextField!
     private var diskReadRateLabel: NSTextField!
     private var diskReadIOPSLabel: NSTextField!
     private var diskWriteRateLabel: NSTextField!
     private var diskWriteIOPSLabel: NSTextField!
-    private var lastDiskUsedText: String = ""
+    private var lastDiskAvailText: String = ""
     private var lastDiskTotalText: String = ""
 
-    // Pre-cached attributes for composite "Used / Total" headers (zero per-tick allocation when unchanged)
+    // Pre-cached attributes for composite headers (zero per-tick allocation when unchanged)
     private let usagePrimaryAttrs: [NSAttributedString.Key: Any] = [
         .font: VaneTheme.metricLargeFont,
         .foregroundColor: VaneTheme.primaryText
     ]
     private let usageSecondaryAttrs: [NSAttributedString.Key: Any] = [
         .font: VaneTheme.metricSmallFont,
+        .foregroundColor: VaneTheme.tertiaryText
+    ]
+    private let diskSecondaryAttrs: [NSAttributedString.Key: Any] = [
+        .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium),
         .foregroundColor: VaneTheme.tertiaryText
     ]
 
@@ -95,13 +99,6 @@ final class OverviewViewController: NSViewController {
     private var batteryHealthValue: NSTextField!
     private var batteryMetaValue: NSTextField!
     private var batteryMetaTitle: NSTextField!
-
-    // MARK: - Bluetooth Strip
-    private var btCard: DashboardCardView!
-    private var btGridStack: NSStackView!
-    private var btEmptyLabel: NSTextField!
-    private var btChipPool: [BluetoothChipView] = []
-    private var lastBluetoothDevices: [BluetoothDeviceReading] = []
 
     // Reusable segments array to avoid per-tick allocations
     private var scratchSegments: [SegmentedBarView.Segment] = []
@@ -168,9 +165,8 @@ final class OverviewViewController: NSViewController {
         let row2 = makeTwoColumnRow(left: buildMemoryCard(), right: buildDiskCard())
         let row3 = makeTwoColumnRow(left: buildNetworkCard(), right: buildThermalCard())
         let row4 = buildBatteryCard()
-        let row5 = buildBluetoothCard()
 
-        for row in [row1, row2, row3, row4, row5] {
+        for row in [row1, row2, row3, row4] {
             documentStack.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: documentStack.widthAnchor).isActive = true
         }
@@ -353,19 +349,31 @@ final class OverviewViewController: NSViewController {
     // MARK: 4. Storage / Disk Card
 
     private func buildDiskCard() -> DashboardCardView {
-        diskCard = DashboardCardView(title: "Storage", symbolName: "internaldrive", accentColor: VaneTheme.diskUsed, showsBadge: false)
+        diskCard = DashboardCardView(title: "Storage", symbolName: "internaldrive", accentColor: VaneTheme.nominal, showsBadge: false)
 
-        diskUsageLabel = VaneLabels.makeMetric("0 GB", font: VaneTheme.metricLargeFont, color: VaneTheme.primaryText, fixedWidth: 184)
-        diskPercentLabel = VaneLabels.makeMetric("0%", font: VaneTheme.metricMediumFont, color: VaneTheme.diskUsed, alignment: .right, fixedWidth: 42)
-        setCompositeUsage(diskUsageLabel, used: "0 GB", total: "0 GB", lastUsed: &lastDiskUsedText, lastTotal: &lastDiskTotalText)
+        diskRemainingLabel = VaneLabels.makeMetric("0 GB", font: VaneTheme.metricLargeFont, color: VaneTheme.primaryText, fixedWidth: 170)
+        diskRemainingPercentLabel = VaneLabels.makeMetric(
+            "0% free",
+            font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold),
+            color: VaneTheme.nominal,
+            alignment: .right,
+            fixedWidth: 58
+        )
+        setCompositeRemaining(
+            diskRemainingLabel,
+            available: "0 GB",
+            total: "0 GB",
+            lastAvail: &lastDiskAvailText,
+            lastTotal: &lastDiskTotalText
+        )
 
-        let topRow = makeSpaceBetweenRow(left: diskUsageLabel, right: diskPercentLabel)
+        let topRow = makeSpaceBetweenRow(left: diskRemainingLabel, right: diskRemainingPercentLabel)
 
         diskBar = SegmentedBarView(height: 8)
 
-        diskAvailLabel = VaneLabels.makeMetric("Avail: 0 GB", font: VaneTheme.metricMicroFont, color: VaneTheme.secondaryText, fixedWidth: 118)
+        diskUsedDetailLabel = VaneLabels.makeMetric("Used: 0 GB", font: VaneTheme.metricMicroFont, color: VaneTheme.secondaryText, fixedWidth: 118)
         diskPurgeableLabel = VaneLabels.makeMetric("Purge: 0 GB", font: VaneTheme.metricMicroFont, color: VaneTheme.tertiaryText, alignment: .right, fixedWidth: 110)
-        let capRow = makeSpaceBetweenRow(left: diskAvailLabel, right: diskPurgeableLabel)
+        let capRow = makeSpaceBetweenRow(left: diskUsedDetailLabel, right: diskPurgeableLabel)
 
         diskReadRateLabel = VaneLabels.makeMetric("↓ 0 B/s", font: VaneTheme.metricSmallFont, color: VaneTheme.netDown, fixedWidth: 112)
         diskReadIOPSLabel = VaneLabels.makeMetric("0 IOPS", font: VaneTheme.metricMicroFont, color: VaneTheme.tertiaryText, fixedWidth: 112)
@@ -569,35 +577,6 @@ final class OverviewViewController: NSViewController {
         return batteryCard
     }
 
-    // MARK: 8. Bluetooth Devices Strip
-
-    private func buildBluetoothCard() -> DashboardCardView {
-        btCard = DashboardCardView(title: "Bluetooth Devices", symbolName: "dot.radiowaves.left.and.right", accentColor: VaneTheme.bluetoothAccent, showsBadge: false)
-        btCard.setRightSubtitle("0 Connected")
-
-        btEmptyLabel = VaneLabels.make(
-            "No Bluetooth peripherals with battery telemetry connected",
-            font: VaneTheme.captionFont,
-            color: VaneTheme.tertiaryText
-        )
-
-        btGridStack = NSStackView()
-        btGridStack.orientation = .vertical
-        btGridStack.alignment = .leading
-        btGridStack.spacing = 6
-        btGridStack.translatesAutoresizingMaskIntoConstraints = false
-        btGridStack.addArrangedSubview(btEmptyLabel)
-
-        btCard.contentView.addSubview(btGridStack)
-        NSLayoutConstraint.activate([
-            btGridStack.topAnchor.constraint(equalTo: btCard.contentView.topAnchor),
-            btGridStack.leadingAnchor.constraint(equalTo: btCard.contentView.leadingAnchor),
-            btGridStack.trailingAnchor.constraint(equalTo: btCard.contentView.trailingAnchor),
-            btGridStack.bottomAnchor.constraint(equalTo: btCard.contentView.bottomAnchor)
-        ])
-        return btCard
-    }
-
     // MARK: - Live In-Place Updates (Zero Teardown)
 
     func update(snapshot: TelemetrySnapshot, history: TelemetryHistory) {
@@ -609,59 +588,6 @@ final class OverviewViewController: NSViewController {
         updateNetwork(snapshot.network, history: history)
         updateThermals(snapshot.thermals)
         updateBattery(snapshot.battery)
-    }
-
-    func updateBluetooth(_ devices: [BluetoothDeviceReading]) {
-        guard isViewLoaded else { return }
-        guard devices != lastBluetoothDevices else { return }
-        lastBluetoothDevices = devices
-
-        btCard.setRightSubtitle(devices.isEmpty ? "None" : "\(devices.count) Connected")
-
-        // Remove only arranged row wrappers while reusing chip views from pool
-        for view in btGridStack.arrangedSubviews {
-            btGridStack.removeArrangedSubview(view)
-            view.removeFromSuperview()
-        }
-
-        if devices.isEmpty {
-            btGridStack.addArrangedSubview(btEmptyLabel)
-            return
-        }
-
-        while btChipPool.count < devices.count {
-            btChipPool.append(BluetoothChipView())
-        }
-
-        // Arrange in sleek 2-column rows
-        var idx = 0
-        while idx < devices.count {
-            let chipA = btChipPool[idx]
-            chipA.configure(with: devices[idx])
-
-            if idx + 1 < devices.count {
-                let chipB = btChipPool[idx + 1]
-                chipB.configure(with: devices[idx + 1])
-                let pair = NSStackView(views: [chipA, chipB])
-                pair.orientation = .horizontal
-                pair.distribution = .fillEqually
-                pair.spacing = 8
-                pair.translatesAutoresizingMaskIntoConstraints = false
-                btGridStack.addArrangedSubview(pair)
-                pair.widthAnchor.constraint(equalTo: btGridStack.widthAnchor).isActive = true
-            } else {
-                let spacer = NSView()
-                spacer.translatesAutoresizingMaskIntoConstraints = false
-                let pair = NSStackView(views: [chipA, spacer])
-                pair.orientation = .horizontal
-                pair.distribution = .fillEqually
-                pair.spacing = 8
-                pair.translatesAutoresizingMaskIntoConstraints = false
-                btGridStack.addArrangedSubview(pair)
-                pair.widthAnchor.constraint(equalTo: btGridStack.widthAnchor).isActive = true
-            }
-            idx += 2
-        }
     }
 
     // MARK: - Card Updaters
@@ -754,14 +680,23 @@ final class OverviewViewController: NSViewController {
     }
 
     private func updateDisk(_ disk: DiskSnapshot, fallbackSSDTemp: Double?) {
-        setCompositeUsage(
-            diskUsageLabel,
-            used: VaneFormat.bytes(disk.usedBytes, decimal: true),
+        let freePercent: Double = disk.totalBytes > 0
+            ? min(100.0, max(0.0, Double(disk.availableBytes) / Double(disk.totalBytes) * 100.0))
+            : 0.0
+        let remainingTint = VaneTheme.storageRemainingColor(freePercent: freePercent)
+
+        setCompositeRemaining(
+            diskRemainingLabel,
+            available: VaneFormat.bytes(disk.availableBytes, decimal: true),
             total: VaneFormat.bytes(disk.totalBytes, decimal: true),
-            lastUsed: &lastDiskUsedText,
+            lastAvail: &lastDiskAvailText,
             lastTotal: &lastDiskTotalText
         )
-        VaneLabels.set(diskPercentLabel, VaneFormat.percent(disk.usedPercent, decimals: 0))
+        VaneLabels.set(diskRemainingPercentLabel, "\(VaneFormat.percent(freePercent, decimals: 0)) free")
+        VaneLabels.setColor(diskRemainingPercentLabel, remainingTint)
+        if diskCard.iconView.contentTintColor !== remainingTint {
+            diskCard.iconView.contentTintColor = remainingTint
+        }
 
         if let temp = disk.ssdTemperatureCelsius ?? fallbackSSDTemp, temp > 0 {
             diskCard.setBadge(text: VaneFormat.temperature(temp), tint: VaneTheme.thermalColor(celsius: temp))
@@ -770,15 +705,21 @@ final class OverviewViewController: NSViewController {
         }
 
         if disk.totalBytes > 0 {
+            // `disk.availableBytes` already includes `disk.purgeableBytes` (`available = free + purgeable`).
+            // Render strictly-free + purgeable segments without double-counting over the muted used track.
             let inv = 1.0 / Double(disk.totalBytes)
-            let nonPurgeableUsed = disk.usedBytes > disk.purgeableBytes ? (disk.usedBytes - disk.purgeableBytes) : disk.usedBytes
+            let strictlyFree = disk.freeBytes > 0
+                ? min(disk.freeBytes, disk.availableBytes)
+                : (disk.availableBytes > disk.purgeableBytes ? (disk.availableBytes - disk.purgeableBytes) : disk.availableBytes)
+            let reclaimable = disk.availableBytes > strictlyFree ? (disk.availableBytes - strictlyFree) : 0
+
             scratchSegments.removeAll(keepingCapacity: true)
-            scratchSegments.append(.init(fraction: CGFloat(Double(nonPurgeableUsed) * inv), color: VaneTheme.diskUsed))
-            scratchSegments.append(.init(fraction: CGFloat(Double(disk.purgeableBytes) * inv), color: VaneTheme.diskPurgeable))
+            scratchSegments.append(.init(fraction: CGFloat(Double(strictlyFree) * inv), color: remainingTint))
+            scratchSegments.append(.init(fraction: CGFloat(Double(reclaimable) * inv), color: VaneTheme.diskPurgeable))
             diskBar.setSegments(scratchSegments)
         }
 
-        VaneLabels.set(diskAvailLabel, "Avail: \(VaneFormat.bytes(disk.availableBytes, decimal: true))")
+        VaneLabels.set(diskUsedDetailLabel, "Used: \(VaneFormat.bytes(disk.usedBytes, decimal: true))")
         VaneLabels.set(diskPurgeableLabel, "Purge: \(VaneFormat.bytes(disk.purgeableBytes, decimal: true))")
 
         VaneLabels.set(diskReadRateLabel, "↓ \(VaneFormat.bytesPerSec(disk.readBytesPerSecond))")
@@ -948,6 +889,21 @@ final class OverviewViewController: NSViewController {
         lastTotal = total
         let attr = NSMutableAttributedString(string: used, attributes: usagePrimaryAttrs)
         attr.append(NSAttributedString(string: " / \(total)", attributes: usageSecondaryAttrs))
+        field.attributedStringValue = attr
+    }
+
+    private func setCompositeRemaining(
+        _ field: NSTextField,
+        available: String,
+        total: String,
+        lastAvail: inout String,
+        lastTotal: inout String
+    ) {
+        guard available != lastAvail || total != lastTotal else { return }
+        lastAvail = available
+        lastTotal = total
+        let attr = NSMutableAttributedString(string: available, attributes: usagePrimaryAttrs)
+        attr.append(NSAttributedString(string: " free / \(total)", attributes: diskSecondaryAttrs))
         field.attributedStringValue = attr
     }
 
@@ -1134,104 +1090,5 @@ final class CompactMeterRow: NSView {
         barView.setProgress(fraction, color: tint)
         VaneLabels.set(valueLabel, valueText)
         VaneLabels.setColor(valueLabel, tint)
-    }
-}
-
-/// Compact translucent pill chip representing one connected Bluetooth peripheral.
-@MainActor
-final class BluetoothChipView: NSView {
-    private let iconView: NSImageView
-    private let nameLabel: NSTextField
-    private let batteryBar: SegmentedBarView
-    private let pctLabel: NSTextField
-
-    override var wantsUpdateLayer: Bool { true }
-
-    override func makeBackingLayer() -> CALayer {
-        let layer = super.makeBackingLayer()
-        layer.contentsFormat = .RGBA8Uint
-        return layer
-    }
-
-    init() {
-        self.iconView = VaneLabels.makeSymbol("dot.radiowaves.left.and.right", pointSize: 11, weight: .medium, tint: VaneTheme.bluetoothAccent)
-        self.nameLabel = VaneLabels.make("", font: VaneTheme.captionMediumFont, color: VaneTheme.primaryText)
-        self.batteryBar = SegmentedBarView(height: 4.5)
-        self.pctLabel = VaneLabels.make("--", font: VaneTheme.metricMicroFont, color: VaneTheme.secondaryText, alignment: .right)
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        wantsLayer = true
-        layerContentsRedrawPolicy = .onSetNeedsDisplay
-        layer?.cornerRadius = 7
-        layer?.borderWidth = 0.5
-
-        addSubview(iconView)
-        addSubview(nameLabel)
-        addSubview(batteryBar)
-        addSubview(pctLabel)
-
-        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        pctLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 26),
-
-            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 7),
-            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: 14),
-            iconView.heightAnchor.constraint(equalToConstant: 14),
-
-            nameLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 6),
-            nameLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: batteryBar.leadingAnchor, constant: -6),
-
-            batteryBar.widthAnchor.constraint(equalToConstant: 32),
-            batteryBar.centerYAnchor.constraint(equalTo: centerYAnchor),
-            batteryBar.trailingAnchor.constraint(equalTo: pctLabel.leadingAnchor, constant: -5),
-
-            pctLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7),
-            pctLabel.centerYAnchor.constraint(equalTo: centerYAnchor)
-        ])
-
-        updateLayer()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
-    }
-
-    func configure(with device: BluetoothDeviceReading) {
-        let cfg = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
-        iconView.image = NSImage(systemSymbolName: device.category.sfSymbolName, accessibilityDescription: nil)?.withSymbolConfiguration(cfg)
-        VaneLabels.set(nameLabel, device.name)
-
-        if let left = device.leftBatteryPercent, let right = device.rightBatteryPercent {
-            let avg = Double(left + right) * 0.5
-            let tint = VaneTheme.batteryColor(percent: avg, isCharging: false, isHold: false)
-            batteryBar.isHidden = true
-            VaneLabels.set(pctLabel, "L \(left)% · R \(right)%")
-            VaneLabels.setColor(pctLabel, tint)
-        } else if let pct = device.batteryPercent {
-            let tint = VaneTheme.batteryColor(percent: Double(pct), isCharging: false, isHold: false)
-            batteryBar.isHidden = false
-            batteryBar.setProgress(Double(pct) / 100.0, color: tint)
-            VaneLabels.set(pctLabel, "\(pct)%")
-            VaneLabels.setColor(pctLabel, tint)
-        } else {
-            batteryBar.isHidden = true
-            VaneLabels.set(pctLabel, "Connected")
-            VaneLabels.setColor(pctLabel, VaneTheme.tertiaryText)
-        }
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        needsDisplay = true
-    }
-
-    override func updateLayer() {
-        layer?.backgroundColor = VaneTheme.resolvedCGColor(VaneTheme.controlWell, for: effectiveAppearance)
-        layer?.borderColor = VaneTheme.resolvedCGColor(VaneTheme.divider, for: effectiveAppearance)
     }
 }

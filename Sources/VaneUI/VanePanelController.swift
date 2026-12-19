@@ -261,10 +261,6 @@ public final class VanePanelController: NSObject, NSPopoverDelegate, NSWindowDel
         rootViewController?.updateProcesses(processes)
     }
 
-    public func updateBluetooth(_ devices: [BluetoothDeviceReading]) {
-        rootViewController?.updateBluetooth(devices)
-    }
-
     public func updateSettings(_ newSettings: VaneSettings, launchAtLoginEnabled: Bool? = nil) {
         self.settings = newSettings
         if let login = launchAtLoginEnabled {
