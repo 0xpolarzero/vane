@@ -210,7 +210,7 @@ else
 fi
 
 if [[ -d "${REPO_ROOT}/Sources" ]]; then
-    if grep -rnE '(Process\(|NSTask|\bpopen\s*\(|\bsystem\s*\(|import[[:space:]]+SwiftUI|import[[:space:]]+Combine|\bsudo\b)' "${REPO_ROOT}/Sources" > "${REPORT_DIR}/forbidden-grep.txt"; then
+    if grep -rnE '(\bProcess\s*\(|\bNSTask\b|\bpopen\s*\(|\bsystem\s*\(|import[[:space:]]+SwiftUI|import[[:space:]]+Combine|\bsudo\b)' "${REPO_ROOT}/Sources" > "${REPORT_DIR}/forbidden-grep.txt"; then
         echo "      FAIL: Forbidden API or import detected in Sources/:"
         cat "${REPORT_DIR}/forbidden-grep.txt"
         FAILURES=$((FAILURES + 1))
@@ -224,14 +224,13 @@ fi
 # ------------------------------------------------------------------
 echo ""
 echo "[2/4] Idle Mode Soak (warmup ${IDLE_WARMUP}s, measure ${IDLE_SOAK}s)"
-"${VANE_BIN}" >/dev/null 2>"${REPORT_DIR}/idle-stderr.log" &
+"${VANE_BIN}" >/dev/null 2>/dev/null &
 IDLE_PID=$!
 LAUNCHED_PIDS+=("${IDLE_PID}")
 
 sleep "${IDLE_WARMUP}"
 if ! kill -0 "${IDLE_PID}" 2>/dev/null; then
     echo "      FAIL: Vane exited unexpectedly during idle warmup!" >&2
-    cat "${REPORT_DIR}/idle-stderr.log" >&2 || true
     exit 1
 fi
 
@@ -345,7 +344,7 @@ checks = [
     ("Idle Open Writable Files", f"{len(writable_files)}", "0", len(writable_files) == 0),
     ("Subprocesses (Idle / Active)", f"{idle_children} / {active_children}", "0 / 0", idle_children == 0 and active_children == 0),
     ("Active Avg CPU (--open-panel)", f"{active['cpu_pct']:.3f}%", "< 1.00%", active["cpu_pct"] < 1.00),
-    ("Active Physical Footprint", f"{active['fp_end_mb']:.2f} MB (vmmap {active_vmmap} MB)", "< 35.0 MB", active["fp_end_mb"] < 35.0),
+    ("Active Physical Footprint", f"{active['fp_end_mb']:.2f} MB (vmmap {active_vmmap} MB)", "< 35.0 MB", active["fp_end_mb"] < 35.0 and (active_vmmap == "NaN" or float(active_vmmap) < 35.0)),
 ]
 
 print(f"{'Metric':<34} | {'Measured':<34} | {'Budget':<24} | Result")
