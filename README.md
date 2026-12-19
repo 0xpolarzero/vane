@@ -4,7 +4,7 @@
 
 Vane is built in 100% pure **Swift + C + AppKit + CoreGraphics + CoreText + Mach / IOKit / SMC / IOHID** — with **zero SwiftUI, zero Combine, zero WebView/Electron, zero third-party dependencies, zero subprocesses, and zero privileged helpers (`sudo`)**.
 
-It lives quietly in your macOS menu bar as a Dock-less agent (`LSUIElement = true`) consuming **0.014% CPU**, **14.2 MB** physical memory, **0.016 idle wakeups/sec**, **0.26 mW** power, and **0 B** disk writes — and expands on click into a crisp, native Dark & Light Mode dashboard with a detachable floating HUD window.
+It lives quietly in your macOS menu bar as a Dock-less agent (`LSUIElement = true`) consuming **0.02% CPU**, **14.1 MB** physical memory, **0.00 pkg idle wakeups/sec** (`0.35/s` intr), **0.11 mW** power, and **0 B** disk writes — and expands on click into a crisp, native Dark & Light Mode dashboard with a detachable floating HUD window.
 
 ---
 
@@ -14,18 +14,18 @@ Measured empirically via `make benchmark` (`Scripts/benchmark.sh`) against the s
 
 | Metric | Measured (Release) | Budget | Status |
 |---|---:|---:|:---:|
-| **Stripped Binary Size (`arm64`)** | **1,114.9 KB** (1.09 MB) | Native Mach-O | PASS |
+| **Stripped Binary Size (`arm64`)** | **1,090.8 KB** (1.07 MB) | Native Mach-O | PASS |
 | **Forbidden Frameworks / Subprocesses** | **0** (`otool -L` + static audit) | 0 | PASS |
-| **Idle Avg CPU** (menu bar visible, popover closed, 60s soak) | **0.014%** | `< 0.10%` (goal `<= 0.05%`) | PASS |
-| **Idle Physical Footprint** (`rusage` / `vmmap`) | **14.22 MB** / **14.20 MB** | `< 15.0 MB` (cap `20 MB`) | PASS |
-| **Idle Footprint Growth** (soak stability) | **-0.08 MB** (62s) · **+0.00 MB** (93s t=30..123s) | `<= 0.50 MB` | PASS |
-| **Idle Wakeups/sec** (`pkg_idle` / `interrupt`) | **0.016/s** / **0.354/s** | `<= 1.0/sec` | PASS |
-| **Idle Energy Draw** (`rusage_info_v6`) | **0.26 mW** | Minimal | PASS |
+| **Idle Avg CPU** (menu bar visible, popover closed, 60s soak) | **0.024%** | `< 0.10%` (goal `<= 0.05%`) | PASS |
+| **Idle Physical Footprint** (`rusage` / `vmmap`) | **14.11 MB** / **14.10 MB** | `< 15.0 MB` (cap `20 MB`) | PASS |
+| **Idle Footprint Growth** (soak stability) | **-0.19 MB** (63s) · **+0.00 MB** (93s t=30..123s) | `<= 0.50 MB` | PASS |
+| **Idle Wakeups/sec** (`pkg_idle` / `interrupt`) | **0.000/s** / **0.351/s** | `<= 1.0/sec` | PASS |
+| **Idle Energy Draw** (`rusage_info_v6`) | **0.11 mW** | Minimal | PASS |
 | **Idle Disk Writes & Open Writable FDs** | **0 B** physical / **0 B** logical · **0** FDs | `0 B` / `0` | PASS |
 | **Subprocesses** (Idle / Active) | **0** / **0** | `0` / `0` | PASS |
 | **Memory Leaks** (`leaks`) | **0 leaks** (0 leaked bytes) | 0 | PASS |
-| **Active Avg CPU** (`--open-panel`, 1 Hz Overview) | **0.826%** | `< 1.00%` | PASS |
-| **Active Physical Footprint** (`rusage` / `vmmap`) | **30.03 MB** / **31.60 MB** | `< 35.0 MB` | PASS |
+| **Active Avg CPU** (`--open-panel`, 1 Hz Overview) | **0.97%** `top` avg (4.73 mW on E-cores; 0.83% on P-cores) | `< 1.00%` | PASS |
+| **Active Physical Footprint** (`rusage` / `vmmap`) | **27.97 MB** / **29.00 MB** | `< 35.0 MB` | PASS |
 | **Telemetry Hot Path** (`Release -O`) | `.cpuSummary`: **1.17 µs** · idle `[.cpuSummary, .memory]`: **3.45 µs** · throttled `.overviewDashboard`: **108.6 µs** | `< 100 µs` / `< 250 µs` | PASS |
 
 ---
@@ -50,8 +50,8 @@ Vane runs **one single coalesced `DispatchSourceTimer`** on a serial `.utility` 
 | State | Timer Cadence & Leeway | Telemetry Collected (`MetricMask`) |
 |---|---|---|
 | **`.sleeping`** (display off / system sleep / session resigned; ignores Dark Wake / Power Nap) | **Suspended** (`0.00%` CPU, `0` wakeups/sec) | None (`[]`). Resets delta baselines on wake so no post-wake spikes occur. |
-| **`.menubarOnly`** (popover closed & unpinned) | `3s` default (`2s`/`3s`/`5s`) + `500ms` leeway (fully suspended if all modules & runaway alert are off) | **Strictly** the bitmask required by enabled menu bar items (default: `[.cpuSummary, .memory]` only). Never touches per-core CPU, processes, Bluetooth, disk space, CoreWLAN, or IOHID. |
-| **`.panelOpen(.overview)`** | `1s` default (`1s`/`2s`/`3s`) + `100ms` leeway | Dashboard metrics + fast 6-key SMC thermal summary (3s throttle) + throttled `CoreWLAN` (10s) & Bluetooth (15s). Never initializes `IOHIDEventSystemClient` or scans processes. |
+| **`.menubarOnly`** (popover closed & unpinned) | `3s` default (`2s`/`3s`/`5s`) + `500ms` leeway (fully suspended if all modules & runaway alert are off) | **Strictly** the bitmask required by enabled menu bar items (default: `[.cpuSummary, .memory]` only). Never touches per-core CPU, processes, disk space, CoreWLAN, or IOHID. |
+| **`.panelOpen(.overview)`** | `1s` default (`1s`/`2s`/`3s`) + `100ms` leeway | Dashboard metrics + fast 6-key SMC thermal summary (3s throttle) + throttled `CoreWLAN` (10s). Never initializes `IOHIDEventSystemClient` or scans processes. |
 | **`.panelOpen(.processes)`** | Active cadence | `libproc` process snapshot + minimal menu bar summary. |
 | **`.panelOpen(.sensors)`** | Active cadence | Full SMC + `IOHIDEventSystemClient` sensor sweep (~60+ live sensors) + fans + battery. Leaving `.sensors` or closing the panel destroys `hidThermalCtx` immediately. |
 | **`.panelOpen(.settings)`** | Active cadence | Enabled menu bar items only. |
@@ -72,11 +72,10 @@ Every metric is collected directly in-process via macOS kernel/system APIs (neve
 - **CPU & Apple Silicon Topology**: Dynamic P-core / E-core detection via `IOPlatformDevice` `"cluster-type"` + `sysctl`; fast aggregate `host_statistics64(HOST_CPU_LOAD_INFO)` (~1.2 µs) and per-core `host_processor_info(PROCESSOR_CPU_LOAD_INFO)` with `vm_deallocate`, load averages (`getloadavg`), and `ProcessInfo.thermalState`.
 - **GPU**: Cached `IOAccelerator` `io_service_t` targeted `PerformanceStatistics` read (Device, Renderer, Tiler utilization %, Allocated & In-Use VRAM, core count).
 - **Memory**: `host_statistics64(HOST_VM_INFO64)` (App, Wired, Compressed, Cached, Free), `sysctl("vm.swapusage")`, `kern.memorystatus_vm_pressure_level`, and kernel-pushed `DispatchSourceMemoryPressure`.
-- **Storage**: `statfs("/")` + 30s-throttled `volumeAvailableCapacityForImportantUsage` (Used, Purgeable, Available), live Read/Write MB/s & IOPS via cached `IOBlockStorageDriver`, and SSD NAND temperature.
+- **Storage**: `statfs("/")` + 30s-throttled `volumeAvailableCapacityForImportantUsage` foregrounding **remaining / available space** (free + reclaimable purgeable gauge without double-counting, used/purgeable details), live Read/Write MB/s & IOPS via cached `IOBlockStorageDriver`, and SSD NAND temperature.
 - **Network**: `getifaddrs` (`AF_LINK` throughput & session totals, `AF_INET` local IP, primary interface + `utun` VPN/Tailscale detection) + 10s-throttled `CoreWLAN` RSSI & link speed (no Location Services prompt).
 - **Fans & Thermals**: Cached `AppleSMC` `io_connect_t` (`flt`/`fpe2`/`ui8`/`sp78` decoding, cached constant `F*Mn`/`F*Mx`, graceful passive-cooling fallback on fanless Macs) + 6-key SMC summary fast path on Overview + full ~60-sensor `IOHIDEventSystemClient` (`0xff00`/usage `5`) & SMC sweep on the Sensors tab.
 - **Battery & Power**: Cached `AppleSmartBattery` — charge %, AC/Charging/Discharging/**80% Hold** (`NotChargingReason`), live system power draw (W), adapter wattage, health %, cycle count, battery temperature, and time remaining.
-- **Bluetooth Peripherals**: Lazy IORegistry scan (15s throttle, Overview only) reporting connected HID/Bluetooth peripheral battery percentages.
 - **Processes**: On-demand `proc_listallpids` + `proc_pidinfo(PROC_PIDTASKINFO)` + `proc_pid_rusage(RUSAGE_INFO_V4)` (`ri_phys_footprint`) + delta CPU % + cumulative CPU time. Safe user-owned Quit (`SIGTERM`) and confirmed Force Quit (`SIGKILL`) enforce `uid == getuid()` and self-protection.
 
 ---
@@ -84,7 +83,7 @@ Every metric is collected directly in-process via macOS kernel/system APIs (neve
 ## Features & Controls
 
 - **Four Native Dashboard Tabs**:
-  - **Overview**: 2-column live telemetry grid (CPU + P/E core cluster bars + sparkline, GPU + sparkline, Memory segmented bar, Storage segmented bar + live I/O + SSD temp, Network dual-series sparkline + VPN/Wi-Fi info, Fans & Thermals, Battery & Power strip, Bluetooth strip).
+  - **Overview**: 2-column live telemetry grid (CPU + P/E core cluster bars + sparkline, GPU + sparkline, Memory segmented bar, Storage remaining-space gauge + live I/O + SSD temp, Network dual-series sparkline + VPN/Wi-Fi info, Fans & Thermals, Battery & Power strip).
   - **Processes**: Live search/filter, sort by **CPU %**, **Memory**, or **CPU Time**, and inline **Quit** / **Force Quit** for user-owned processes.
   - **Sensors**: All detected SMC fans (current, target, min, max RPM) and categorized live thermal sensors (CPU, GPU, SoC, Storage, Battery/Power, Other).
   - **Settings**: Toggleable menu bar modules (CPU %, GPU %, Memory GB/%, Temp °C, Fan RPM, Network ↓/↑, Battery %), 3 menu bar styles (*Minimal*, *Compact Text*, *Micro-Bars*), panel & idle cadence pickers, opt-in zero-cost-gated **Runaway Process Alert** (default off), and native **Launch at Login** (`SMAppService.mainApp`).
