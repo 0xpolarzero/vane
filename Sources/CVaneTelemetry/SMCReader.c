@@ -232,17 +232,17 @@ static const VaneSMCTempSpec kSMCTempSpecs[] = {
     { "Tp0b", "CPU P-Core 6",        VANE_THERMAL_CAT_CPU,     true  },
     { "TC0P", "CPU Proximity",       VANE_THERMAL_CAT_CPU,     false },
 
-    // Apple Silicon GPU die sensors
-    { "Tg05", "GPU Cluster 0",       VANE_THERMAL_CAT_GPU,     true  },
-    { "Tg0S", "GPU Cluster 1",       VANE_THERMAL_CAT_GPU,     true  },
-    { "Tg0Y", "GPU Cluster 2",       VANE_THERMAL_CAT_GPU,     true  },
-    { "Tg0k", "GPU Cluster 3",       VANE_THERMAL_CAT_GPU,     true  },
-    { "Tg1V", "GPU Cluster 4",       VANE_THERMAL_CAT_GPU,     true  },
-    { "Tg2Q", "GPU Cluster 5",       VANE_THERMAL_CAT_GPU,     true  },
-    { "Tg34", "GPU Cluster 6",       VANE_THERMAL_CAT_GPU,     true  },
-    { "Tg3q", "GPU Cluster 7",       VANE_THERMAL_CAT_GPU,     true  },
-    { "Tg0f", "GPU Core Avg",        VANE_THERMAL_CAT_GPU,     true  },
-    { "Tg0D", "GPU Die",             VANE_THERMAL_CAT_GPU,     true  },
+    // Apple Silicon GPU die sensors (may read 0.0 C while GPU is power-gated at idle)
+    { "Tg05", "GPU Cluster 0",       VANE_THERMAL_CAT_GPU,     false },
+    { "Tg0S", "GPU Cluster 1",       VANE_THERMAL_CAT_GPU,     false },
+    { "Tg0Y", "GPU Cluster 2",       VANE_THERMAL_CAT_GPU,     false },
+    { "Tg0k", "GPU Cluster 3",       VANE_THERMAL_CAT_GPU,     false },
+    { "Tg1V", "GPU Cluster 4",       VANE_THERMAL_CAT_GPU,     false },
+    { "Tg2Q", "GPU Cluster 5",       VANE_THERMAL_CAT_GPU,     false },
+    { "Tg34", "GPU Cluster 6",       VANE_THERMAL_CAT_GPU,     false },
+    { "Tg3q", "GPU Cluster 7",       VANE_THERMAL_CAT_GPU,     false },
+    { "Tg0f", "GPU Core Avg",        VANE_THERMAL_CAT_GPU,     false },
+    { "Tg0D", "GPU Die",             VANE_THERMAL_CAT_GPU,     false },
 
     // SoC / Memory / PMU / Wireless / Chassis
     { "Tsx0", "SoC Die Avg",         VANE_THERMAL_CAT_SOC,     false },
@@ -329,7 +329,10 @@ VaneSMCContext * _Nullable vane_smc_create(void) {
         if (!smc_read_cached(conn, &cached, &val)) {
             continue;
         }
-        if (val <= 5.0 || val >= 125.0) {
+        // Apple Silicon GPU thermal diodes report 0.0 C while the GPU is power-gated at idle;
+        // retain the key so live readings appear immediately once the GPU wakes up.
+        bool is_power_gated_gpu = (spec->category == VANE_THERMAL_CAT_GPU && fabs(val) < 0.01);
+        if (!is_power_gated_gpu && (val <= 5.0 || val >= 125.0)) {
             continue;
         }
         if (spec->skip_if_exact_40 && fabs(val - 40.0) < 0.0001) {
@@ -361,7 +364,8 @@ VaneSMCContext * _Nullable vane_smc_create(void) {
             picked_cat[cat] = true;
         }
     }
-    ctx->has_primary_die_temps = picked_cat[VANE_THERMAL_CAT_CPU] && picked_cat[VANE_THERMAL_CAT_GPU];
+    ctx->has_primary_die_temps = picked_cat[VANE_THERMAL_CAT_CPU] &&
+        (picked_cat[VANE_THERMAL_CAT_GPU] || picked_cat[VANE_THERMAL_CAT_SOC]);
 
     // Probe total system power key (PSTR) for desktop fallback / cross-check.
     smc_probe_key(conn, "PSTR", &ctx->power_pstr);

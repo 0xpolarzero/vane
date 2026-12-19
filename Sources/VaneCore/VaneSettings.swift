@@ -96,7 +96,7 @@ public struct VaneSettings: Codable, Equatable, Sendable {
     public static let `default` = VaneSettings()
 
     /// Exact minimal `MetricMask` needed to render the currently enabled menu bar modules
-    /// in `.menubarOnly` idle state. Never requests `.cpuPerCore`, `.processes`, `.bluetooth`,
+    /// in `.menubarOnly` idle state. Never requests `.cpuPerCore`, `.processes`,
     /// `.diskSpace`, `.diskIO`, or `.networkDetails`.
     public var requiredIdleMetricMask: MetricMask {
         var mask: MetricMask = []

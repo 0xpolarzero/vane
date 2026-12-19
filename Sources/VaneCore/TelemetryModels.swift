@@ -587,61 +587,6 @@ public struct BatterySnapshot: Sendable, Equatable {
     public static let empty = BatterySnapshot()
 }
 
-// MARK: - Bluetooth Peripherals
-
-public enum BluetoothDeviceCategory: Int, Sendable, Equatable, Hashable {
-    case keyboard = 0
-    case mouse = 1
-    case trackpad = 2
-    case headphones = 3
-    case gamepad = 4
-    case stylus = 5
-    case other = 6
-
-    public var sfSymbolName: String {
-        switch self {
-        case .keyboard: return "keyboard"
-        case .mouse: return "computermouse"
-        case .trackpad: return "rectangle.and.hand.point.up.left"
-        case .headphones: return "airpodspro"
-        case .gamepad: return "gamecontroller"
-        case .stylus: return "applepencil"
-        case .other: return "dot.radiowaves.left.and.right"
-        }
-    }
-}
-
-public struct BluetoothDeviceReading: Sendable, Equatable, Hashable {
-    public var id: String
-    public var name: String
-    public var category: BluetoothDeviceCategory
-    public var batteryPercent: Int?
-    public var leftBatteryPercent: Int?
-    public var rightBatteryPercent: Int?
-    public var caseBatteryPercent: Int?
-    public var isConnected: Bool
-
-    public init(
-        id: String,
-        name: String,
-        category: BluetoothDeviceCategory = .other,
-        batteryPercent: Int? = nil,
-        leftBatteryPercent: Int? = nil,
-        rightBatteryPercent: Int? = nil,
-        caseBatteryPercent: Int? = nil,
-        isConnected: Bool = true
-    ) {
-        self.id = id
-        self.name = name
-        self.category = category
-        self.batteryPercent = batteryPercent
-        self.leftBatteryPercent = leftBatteryPercent
-        self.rightBatteryPercent = rightBatteryPercent
-        self.caseBatteryPercent = caseBatteryPercent
-        self.isConnected = isConnected
-    }
-}
-
 // MARK: - Processes
 
 public enum ProcessSortKey: Int, CaseIterable, Sendable, Equatable, Hashable {
@@ -724,7 +669,6 @@ public struct TelemetrySnapshot: Sendable, Equatable {
     public var network: NetworkSnapshot
     public var thermals: ThermalSnapshot
     public var battery: BatterySnapshot
-    public var bluetooth: [BluetoothDeviceReading]
 
     public init(
         timestamp: TimeInterval = 0,
@@ -735,8 +679,7 @@ public struct TelemetrySnapshot: Sendable, Equatable {
         disk: DiskSnapshot = .empty,
         network: NetworkSnapshot = .empty,
         thermals: ThermalSnapshot = .empty,
-        battery: BatterySnapshot = .empty,
-        bluetooth: [BluetoothDeviceReading] = []
+        battery: BatterySnapshot = .empty
     ) {
         self.timestamp = timestamp
         self.sampledMask = sampledMask
@@ -747,7 +690,6 @@ public struct TelemetrySnapshot: Sendable, Equatable {
         self.network = network
         self.thermals = thermals
         self.battery = battery
-        self.bluetooth = bluetooth
     }
 
     public static let empty = TelemetrySnapshot()

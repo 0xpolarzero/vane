@@ -130,24 +130,6 @@ VaneBatteryContext * _Nullable vane_battery_create(void);
 void vane_battery_destroy(VaneBatteryContext * _Nullable ctx);
 bool vane_battery_read(VaneBatteryContext * _Nonnull ctx, VaneBatterySample * _Nonnull out_sample);
 
-// MARK: - Bluetooth Peripheral Battery Reader (Lazy, Panel-Only)
-
-typedef struct {
-    char identifier[96];
-    char name[128];
-    char product_hint[64];
-    int32_t battery_percent;       // -1 if unavailable
-    int32_t left_battery_percent;  // -1 if unavailable
-    int32_t right_battery_percent; // -1 if unavailable
-    int32_t case_battery_percent;  // -1 if unavailable
-    bool connected;
-} VaneBluetoothDeviceSample;
-
-int32_t vane_bluetooth_read_devices(
-    VaneBluetoothDeviceSample * _Nonnull out_devices,
-    int32_t max_devices
-);
-
 // MARK: - Low-Level Mach / Topology / Process Helpers
 
 typedef struct {

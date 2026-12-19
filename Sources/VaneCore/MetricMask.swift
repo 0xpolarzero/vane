@@ -31,12 +31,10 @@ public struct MetricMask: OptionSet, Sendable, Hashable {
     public static let thermals       = MetricMask(rawValue: 1 << 9)
     /// `AppleSmartBattery` charge, power draw, health, cycles, adapter wattage.
     public static let battery        = MetricMask(rawValue: 1 << 10)
-    /// Lazy IORegistry Bluetooth peripheral battery readings (panel-only).
-    public static let bluetooth      = MetricMask(rawValue: 1 << 11)
     /// Process list sampling indicator (process rows are fetched via `sampleProcesses(...)`).
-    public static let processes      = MetricMask(rawValue: 1 << 12)
+    public static let processes      = MetricMask(rawValue: 1 << 11)
 
-    /// Full Overview dashboard mask (excludes `.processes` and lazy `.bluetooth`).
+    /// Full Overview dashboard mask (excludes `.processes`).
     public static let overviewDashboard: MetricMask = [
         .cpuSummary, .cpuPerCore, .gpu, .memory,
         .diskSpace, .diskIO, .network, .networkDetails,

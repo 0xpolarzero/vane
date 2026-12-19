@@ -61,7 +61,6 @@ final class VaneCoreTests: XCTestCase {
         XCTAssertEqual(settings.requiredIdleMetricMask, [.cpuSummary, .memory])
         XCTAssertFalse(settings.requiredIdleMetricMask.contains(.cpuPerCore))
         XCTAssertFalse(settings.requiredIdleMetricMask.contains(.processes))
-        XCTAssertFalse(settings.requiredIdleMetricMask.contains(.bluetooth))
         XCTAssertFalse(settings.requiredIdleMetricMask.contains(.networkDetails))
         XCTAssertFalse(settings.requiredIdleMetricMask.contains(.diskSpace))
         XCTAssertFalse(settings.requiredIdleMetricMask.contains(.diskIO))
@@ -114,7 +113,7 @@ final class VaneCoreTests: XCTestCase {
     func testSelectiveSamplingAndIdleMicrobenchmark() {
         let engine = TelemetryEngine()
 
-        // First verify strict selective sampling: `.cpuSummary` must NOT touch per-core, disk, GPU, thermals, battery, or bluetooth.
+        // First verify strict selective sampling: `.cpuSummary` must NOT touch per-core, disk, GPU, thermals, or battery.
         let summarySnap = engine.sample(mask: .cpuSummary)
         XCTAssertEqual(summarySnap.sampledMask, .cpuSummary)
         XCTAssertTrue(summarySnap.cpu.performanceCoreUsages.isEmpty)
@@ -122,7 +121,6 @@ final class VaneCoreTests: XCTestCase {
         XCTAssertEqual(summarySnap.disk.totalBytes, 0)
         XCTAssertTrue(summarySnap.thermals.sensors.isEmpty)
         XCTAssertTrue(summarySnap.thermals.fans.isEmpty)
-        XCTAssertTrue(summarySnap.bluetooth.isEmpty)
         XCTAssertEqual(summarySnap.memory.totalBytes, 0)
 
         // Warmup
@@ -307,15 +305,6 @@ final class VaneCoreTests: XCTestCase {
         let afterRelease = engine.sample(mask: [.cpuSummary, .memory, .thermals])
         XCTAssertGreaterThan(afterRelease.memory.totalBytes, 0)
         XCTAssertFalse(afterRelease.thermals.sensors.isEmpty)
-
-        // Bluetooth lazy call works without throwing/leaking
-        let bt = engine.sampleBluetooth()
-        for dev in bt {
-            XCTAssertFalse(dev.name.isEmpty)
-            if let pct = dev.batteryPercent {
-                XCTAssertTrue((0...100).contains(pct))
-            }
-        }
 
         // Process termination guardrails
         func assertTerminationFailure(_ result: Result<Void, ProcessTerminationError>, equals expected: ProcessTerminationError, line: UInt = #line) {

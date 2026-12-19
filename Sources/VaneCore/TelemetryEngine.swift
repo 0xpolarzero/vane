@@ -202,9 +202,6 @@ public final class TelemetryEngine: @unchecked Sendable {
             if mask.contains(.battery) {
                 sampleBatteryLocked()
             }
-            if mask.contains(.bluetooth) {
-                lastSnapshot.bluetooth = readBluetoothDevicesLocked()
-            }
 
             return lastSnapshot
         }
@@ -219,16 +216,6 @@ public final class TelemetryEngine: @unchecked Sendable {
     ) -> [ProcessSample] {
         lock.withLock {
             processCollector.sample(sortBy: sortBy, limit: limit, filter: filter)
-        }
-    }
-
-    /// Lazily scans connected Bluetooth peripheral batteries from IORegistry.
-    /// Intended to be called ONLY on panel open / throttled refresh (~10s).
-    public func sampleBluetooth() -> [BluetoothDeviceReading] {
-        lock.withLock {
-            let devices = readBluetoothDevicesLocked()
-            lastSnapshot.bluetooth = devices
-            return devices
         }
     }
 
@@ -921,55 +908,5 @@ public final class TelemetryEngine: @unchecked Sendable {
             voltageVolts: raw.voltage_volts,
             amperageAmps: raw.amperage_amps
         )
-    }
-
-    private func readBluetoothDevicesLocked() -> [BluetoothDeviceReading] {
-        var rawDevices = Array(repeating: VaneBluetoothDeviceSample(), count: 16)
-        let count = rawDevices.withUnsafeMutableBufferPointer { buf -> Int in
-            guard let base = buf.baseAddress else { return 0 }
-            return Int(vane_bluetooth_read_devices(base, Int32(buf.count)))
-        }
-        guard count > 0 else { return [] }
-
-        var result: [BluetoothDeviceReading] = []
-        result.reserveCapacity(count)
-        for i in 0..<count {
-            let raw = rawDevices[i]
-            let id = cStringFromTuple(raw.identifier)
-            let name = cStringFromTuple(raw.name)
-            let hint = cStringFromTuple(raw.product_hint)
-            let category = classifyBluetoothDevice(name: name, hint: hint)
-            result.append(
-                BluetoothDeviceReading(
-                    id: id,
-                    name: name,
-                    category: category,
-                    batteryPercent: raw.battery_percent >= 0 ? Int(raw.battery_percent) : nil,
-                    leftBatteryPercent: raw.left_battery_percent >= 0 ? Int(raw.left_battery_percent) : nil,
-                    rightBatteryPercent: raw.right_battery_percent >= 0 ? Int(raw.right_battery_percent) : nil,
-                    caseBatteryPercent: raw.case_battery_percent >= 0 ? Int(raw.case_battery_percent) : nil,
-                    isConnected: raw.connected
-                )
-            )
-        }
-        return result
-    }
-
-    private func classifyBluetoothDevice(name: String, hint: String) -> BluetoothDeviceCategory {
-        let combined = "\(name) \(hint)".lowercased()
-        if combined.contains("keyboard") { return .keyboard }
-        if combined.contains("trackpad") { return .trackpad }
-        if combined.contains("mouse") { return .mouse }
-        if combined.contains("airpods") || combined.contains("beats") ||
-            combined.contains("headphone") || combined.contains("earbud") ||
-            combined.contains("buds") || combined.contains("wh-1000") || combined.contains("bose") {
-            return .headphones
-        }
-        if combined.contains("controller") || combined.contains("dualsense") ||
-            combined.contains("xbox") || combined.contains("gamepad") {
-            return .gamepad
-        }
-        if combined.contains("pencil") || combined.contains("stylus") { return .stylus }
-        return .other
     }
 }
