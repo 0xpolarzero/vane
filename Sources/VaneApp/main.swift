@@ -11,6 +11,13 @@ if launchOptions.dumpMetrics {
     Darwin.exit(0)
 }
 
+// Fast CLI login-item registration mode: configure Launch at Login, sync settings, and exit without launching UI.
+if let enableLoginItem = launchOptions.setLoginItem {
+    let outcome = LoginItemManager.shared.applyCLISetting(enabled: enableLoginItem)
+    print(outcome.output)
+    Darwin.exit(outcome.exitCode)
+}
+
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)

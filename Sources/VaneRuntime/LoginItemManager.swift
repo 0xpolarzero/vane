@@ -1,5 +1,6 @@
 import Foundation
 import ServiceManagement
+import VaneCore
 
 /// Result of querying or updating the macOS Login Item registration state.
 public enum LoginItemStatus: Sendable, Equatable {
@@ -14,6 +15,20 @@ public enum LoginItemStatus: Sendable, Equatable {
             return true
         case .disabled, .unavailable:
             return false
+        }
+    }
+
+    /// Concise CLI/log representation of the registration status.
+    public var cliDescription: String {
+        switch self {
+        case .enabled:
+            return "enabled"
+        case .disabled:
+            return "disabled"
+        case .requiresApproval:
+            return "requiresApproval"
+        case .unavailable(let reason):
+            return "unavailable: \(reason)"
         }
     }
 }
@@ -76,6 +91,44 @@ public final class LoginItemManager: Sendable {
             return .success(status)
         } catch {
             return .failure(error)
+        }
+    }
+
+    /// Applies `--set-login-item on|off`, syncs `VaneSettings.launchAtLogin`, and returns
+    /// the CLI status string + process exit code (`0` on enabled/requiresApproval/disabled, `1` on error/unavailable).
+    public func applyCLISetting(
+        enabled: Bool,
+        defaults: UserDefaults = .standard
+    ) -> (output: String, exitCode: Int32) {
+        let result = setEnabled(enabled)
+        return Self.finalizeCLISetting(
+            result: result,
+            fallbackEnabledState: isEnabled,
+            defaults: defaults
+        )
+    }
+
+    /// Pure testable finalizer mapping a `setEnabled(_:)` result to settings persistence + CLI output/exit code.
+    public static func finalizeCLISetting(
+        result: Result<LoginItemStatus, Error>,
+        fallbackEnabledState: Bool = false,
+        defaults: UserDefaults = .standard
+    ) -> (output: String, exitCode: Int32) {
+        var settings = VaneSettings.load(from: defaults)
+        switch result {
+        case .success(let status):
+            settings.launchAtLogin = status.isEffectivelyEnabled
+            settings.save(to: defaults)
+            switch status {
+            case .enabled, .requiresApproval, .disabled:
+                return (status.cliDescription, 0)
+            case .unavailable:
+                return (status.cliDescription, 1)
+            }
+        case .failure(let error):
+            settings.launchAtLogin = fallbackEnabledState
+            settings.save(to: defaults)
+            return ("error: \(error.localizedDescription)", 1)
         }
     }
 }

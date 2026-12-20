@@ -31,13 +31,15 @@ public struct LaunchOptions: Sendable, Equatable {
     public var appearance: LaunchAppearanceOverride?
     public var captureScreenshotsDirectory: String?
     public var dumpMetrics: Bool
+    public var setLoginItem: Bool?
 
     public static let `default` = LaunchOptions(
         openPanelOnLaunch: false,
         initialTab: nil,
         appearance: nil,
         captureScreenshotsDirectory: nil,
-        dumpMetrics: false
+        dumpMetrics: false,
+        setLoginItem: nil
     )
 
     public init(
@@ -45,13 +47,15 @@ public struct LaunchOptions: Sendable, Equatable {
         initialTab: LaunchTabName? = nil,
         appearance: LaunchAppearanceOverride? = nil,
         captureScreenshotsDirectory: String? = nil,
-        dumpMetrics: Bool = false
+        dumpMetrics: Bool = false,
+        setLoginItem: Bool? = nil
     ) {
         self.openPanelOnLaunch = openPanelOnLaunch
         self.initialTab = initialTab
         self.appearance = appearance
         self.captureScreenshotsDirectory = captureScreenshotsDirectory
         self.dumpMetrics = dumpMetrics
+        self.setLoginItem = setLoginItem
     }
 
     /// Parses process arguments (`CommandLine.arguments`) without allocating when no flags are passed.
@@ -84,6 +88,11 @@ public struct LaunchOptions: Sendable, Equatable {
                     index += 1
                     options.captureScreenshotsDirectory = arguments[index]
                 }
+            case "--set-login-item":
+                if index + 1 < arguments.count {
+                    index += 1
+                    options.setLoginItem = parseToggle(arguments[index])
+                }
             default:
                 if arg.hasPrefix("--tab=") {
                     let value = String(arg.dropFirst("--tab=".count)).lowercased()
@@ -93,10 +102,24 @@ public struct LaunchOptions: Sendable, Equatable {
                     options.appearance = LaunchAppearanceOverride(rawValue: value)
                 } else if arg.hasPrefix("--capture-screenshots=") {
                     options.captureScreenshotsDirectory = String(arg.dropFirst("--capture-screenshots=".count))
+                } else if arg.hasPrefix("--set-login-item=") {
+                    let value = String(arg.dropFirst("--set-login-item=".count))
+                    options.setLoginItem = parseToggle(value)
                 }
             }
             index += 1
         }
         return options
+    }
+
+    private static func parseToggle(_ raw: String) -> Bool? {
+        switch raw.lowercased() {
+        case "on", "true", "1":
+            return true
+        case "off", "false", "0":
+            return false
+        default:
+            return nil
+        }
     }
 }

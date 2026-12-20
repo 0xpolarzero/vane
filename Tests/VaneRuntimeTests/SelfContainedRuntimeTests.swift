@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import VaneCore
 import XCTest
 @testable import VaneRuntime
 
@@ -115,23 +116,74 @@ final class SelfContainedRuntimeTests: XCTestCase {
             "--tab", "processes",
             "--appearance", "dark",
             "--capture-screenshots", "/tmp/vane-shots",
-            "--dump-metrics"
+            "--dump-metrics",
+            "--set-login-item", "on"
         ])
         XCTAssertTrue(parsed.openPanelOnLaunch)
         XCTAssertEqual(parsed.initialTab, .processes)
         XCTAssertEqual(parsed.appearance, .dark)
         XCTAssertEqual(parsed.captureScreenshotsDirectory, "/tmp/vane-shots")
         XCTAssertTrue(parsed.dumpMetrics)
+        XCTAssertEqual(parsed.setLoginItem, true)
 
         let equalsParsed = LaunchOptions.parse(arguments: [
             "Vane",
             "--tab=SENSORS",
             "--appearance=Light",
-            "--capture-screenshots=/var/tmp/out"
+            "--capture-screenshots=/var/tmp/out",
+            "--set-login-item=OFF"
         ])
         XCTAssertEqual(equalsParsed.initialTab, .sensors)
         XCTAssertEqual(equalsParsed.appearance, .light)
         XCTAssertEqual(equalsParsed.captureScreenshotsDirectory, "/var/tmp/out")
+        XCTAssertEqual(equalsParsed.setLoginItem, false)
+    }
+
+    func testLoginItemCLIFinalizerAndSettingsSync() throws {
+        let suiteName = "com.vane.tests.loginItem.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let enabled = LoginItemManager.finalizeCLISetting(result: .success(.enabled), defaults: defaults)
+        XCTAssertEqual(enabled.output, "enabled")
+        XCTAssertEqual(enabled.exitCode, 0)
+        XCTAssertTrue(VaneSettings.load(from: defaults).launchAtLogin)
+
+        let approval = LoginItemManager.finalizeCLISetting(result: .success(.requiresApproval), defaults: defaults)
+        XCTAssertEqual(approval.output, "requiresApproval")
+        XCTAssertEqual(approval.exitCode, 0)
+        XCTAssertTrue(VaneSettings.load(from: defaults).launchAtLogin)
+
+        let disabled = LoginItemManager.finalizeCLISetting(result: .success(.disabled), defaults: defaults)
+        XCTAssertEqual(disabled.output, "disabled")
+        XCTAssertEqual(disabled.exitCode, 0)
+        XCTAssertFalse(VaneSettings.load(from: defaults).launchAtLogin)
+
+        let unavailable = LoginItemManager.finalizeCLISetting(
+            result: .success(.unavailable("Launch at Login requires Vane.app")),
+            defaults: defaults
+        )
+        XCTAssertTrue(unavailable.output.hasPrefix("unavailable:"))
+        XCTAssertEqual(unavailable.exitCode, 1)
+        XCTAssertFalse(VaneSettings.load(from: defaults).launchAtLogin)
+
+        struct DummyError: LocalizedError {
+            var errorDescription: String? { "registration denied" }
+        }
+        let failed = LoginItemManager.finalizeCLISetting(
+            result: .failure(DummyError()),
+            fallbackEnabledState: false,
+            defaults: defaults
+        )
+        XCTAssertEqual(failed.output, "error: registration denied")
+        XCTAssertEqual(failed.exitCode, 1)
+        XCTAssertFalse(VaneSettings.load(from: defaults).launchAtLogin)
+
+        // Direct call outside .app bundle must degrade gracefully with exitCode 1.
+        let unbundled = LoginItemManager().applyCLISetting(enabled: true, defaults: defaults)
+        XCTAssertEqual(unbundled.exitCode, 1)
+        XCTAssertTrue(unbundled.output.hasPrefix("unavailable:"))
+        XCTAssertFalse(VaneSettings.load(from: defaults).launchAtLogin)
     }
 
     // MARK: - PowerSleepState
