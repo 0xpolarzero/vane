@@ -213,13 +213,13 @@ final class RuntimeStateMachineAndRendererTests: XCTestCase {
 
     func testDirtyCheckSuppressesIdenticalTicks() {
         let renderer = MenuBarRenderer()
-        let settings = VaneSettings.default // compactText, CPU + RAM
+        let settings = VaneSettings.default // compactText, CPU + RAM (%)
         let snap1 = makeSampleSnapshot()
 
         // First render always produces state.
         let first = renderer.renderIfDirty(snapshot: snap1, settings: settings, isDarkAppearance: true)
         XCTAssertNotNil(first)
-        XCTAssertEqual(first?.text, "CPU 12%  RAM 24.8G")
+        XCTAssertEqual(first?.text, "CPU 12%  RAM 39%")
 
         // Identical snapshot returns nil -> zero main-thread dispatch!
         XCTAssertNil(renderer.renderIfDirty(snapshot: snap1, settings: settings, isDarkAppearance: true))
@@ -238,7 +238,7 @@ final class RuntimeStateMachineAndRendererTests: XCTestCase {
         var snapChanged = snap1
         snapChanged.cpu.totalUsagePercent = 15.0
         let changed = renderer.renderIfDirty(snapshot: snapChanged, settings: settings, isDarkAppearance: false)
-        XCTAssertEqual(changed?.text, "CPU 15%  RAM 24.8G")
+        XCTAssertEqual(changed?.text, "CPU 15%  RAM 39%")
     }
 
     func testMinimalCompactTextAndMicroBarsStyles() {
