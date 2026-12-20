@@ -79,30 +79,30 @@ final class SelfContainedRuntimeTests: XCTestCase {
     }
 
     func testStatusItemLengthBucketHysteresisPreventsResizeThrash() {
-        // Initial sizing rounds up into 10pt bucket with growth headroom.
-        let initial = StatusItemLengthCalculator.nextLength(neededWidth: 132.0, currentLength: 0)
-        XCTAssertEqual(initial, 140.0)
+        // Initial sizing rounds up into tight 4pt bucket with 2pt growth headroom.
+        let initial = StatusItemLengthCalculator.nextLength(neededWidth: 69.0, currentLength: 0)
+        XCTAssertEqual(initial, 72.0)
         XCTAssertGreaterThan(initial, 0) // Never NSStatusItem.variableLength (-1)
 
-        // Small digit width fluctuation (e.g., 12% -> 8%, ~7pt narrower) stays inside hysteresis band!
-        let slightlyNarrower = StatusItemLengthCalculator.nextLength(neededWidth: 125.0, currentLength: initial)
-        XCTAssertEqual(slightlyNarrower, 140.0)
+        // Minor width fluctuation stays inside 8pt shrink hysteresis band -> zero resize!
+        let slightlyNarrower = StatusItemLengthCalculator.nextLength(neededWidth: 65.0, currentLength: initial)
+        XCTAssertEqual(slightlyNarrower, 72.0)
 
         // Small increase still within bucket does not resize!
-        let slightlyWider = StatusItemLengthCalculator.nextLength(neededWidth: 139.0, currentLength: initial)
-        XCTAssertEqual(slightlyWider, 140.0)
+        let slightlyWider = StatusItemLengthCalculator.nextLength(neededWidth: 72.0, currentLength: initial)
+        XCTAssertEqual(slightlyWider, 72.0)
 
-        // Crossing above bucket grows cleanly to next bucket.
-        let grew = StatusItemLengthCalculator.nextLength(neededWidth: 142.0, currentLength: initial)
-        XCTAssertEqual(grew, 150.0)
+        // Crossing above bucket grows cleanly to next 4pt bucket.
+        let grew = StatusItemLengthCalculator.nextLength(neededWidth: 75.0, currentLength: initial)
+        XCTAssertEqual(grew, 80.0)
 
         // Large drop (e.g., disabling a menu bar metric) shrinks cleanly.
-        let shrunk = StatusItemLengthCalculator.nextLength(neededWidth: 68.0, currentLength: grew)
-        XCTAssertEqual(shrunk, 80.0)
+        let shrunk = StatusItemLengthCalculator.nextLength(neededWidth: 42.0, currentLength: grew)
+        XCTAssertEqual(shrunk, 44.0)
 
-        // Minimum width clamps cleanly for glyph-only mode.
+        // Minimum width clamps cleanly for glyph-only mode (24 + 2 -> 28pt bucket).
         let minLen = StatusItemLengthCalculator.nextLength(neededWidth: 14.0, currentLength: 0)
-        XCTAssertEqual(minLen, 30.0)
+        XCTAssertEqual(minLen, 28.0)
     }
 
     // MARK: - LaunchOptions
@@ -116,6 +116,7 @@ final class SelfContainedRuntimeTests: XCTestCase {
             "--tab", "processes",
             "--appearance", "dark",
             "--capture-screenshots", "/tmp/vane-shots",
+            "--capture-menubar-preview", "/tmp/vane-mb",
             "--dump-metrics",
             "--set-login-item", "on"
         ])
@@ -123,6 +124,7 @@ final class SelfContainedRuntimeTests: XCTestCase {
         XCTAssertEqual(parsed.initialTab, .processes)
         XCTAssertEqual(parsed.appearance, .dark)
         XCTAssertEqual(parsed.captureScreenshotsDirectory, "/tmp/vane-shots")
+        XCTAssertEqual(parsed.captureMenuBarPreviewDirectory, "/tmp/vane-mb")
         XCTAssertTrue(parsed.dumpMetrics)
         XCTAssertEqual(parsed.setLoginItem, true)
 
@@ -131,11 +133,13 @@ final class SelfContainedRuntimeTests: XCTestCase {
             "--tab=SENSORS",
             "--appearance=Light",
             "--capture-screenshots=/var/tmp/out",
+            "--capture-menubar-preview=/var/tmp/mb",
             "--set-login-item=OFF"
         ])
         XCTAssertEqual(equalsParsed.initialTab, .sensors)
         XCTAssertEqual(equalsParsed.appearance, .light)
         XCTAssertEqual(equalsParsed.captureScreenshotsDirectory, "/var/tmp/out")
+        XCTAssertEqual(equalsParsed.captureMenuBarPreviewDirectory, "/var/tmp/mb")
         XCTAssertEqual(equalsParsed.setLoginItem, false)
     }
 

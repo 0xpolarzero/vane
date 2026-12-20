@@ -30,6 +30,7 @@ public struct LaunchOptions: Sendable, Equatable {
     public var initialTab: LaunchTabName?
     public var appearance: LaunchAppearanceOverride?
     public var captureScreenshotsDirectory: String?
+    public var captureMenuBarPreviewDirectory: String?
     public var dumpMetrics: Bool
     public var setLoginItem: Bool?
 
@@ -38,6 +39,7 @@ public struct LaunchOptions: Sendable, Equatable {
         initialTab: nil,
         appearance: nil,
         captureScreenshotsDirectory: nil,
+        captureMenuBarPreviewDirectory: nil,
         dumpMetrics: false,
         setLoginItem: nil
     )
@@ -47,6 +49,7 @@ public struct LaunchOptions: Sendable, Equatable {
         initialTab: LaunchTabName? = nil,
         appearance: LaunchAppearanceOverride? = nil,
         captureScreenshotsDirectory: String? = nil,
+        captureMenuBarPreviewDirectory: String? = nil,
         dumpMetrics: Bool = false,
         setLoginItem: Bool? = nil
     ) {
@@ -54,6 +57,7 @@ public struct LaunchOptions: Sendable, Equatable {
         self.initialTab = initialTab
         self.appearance = appearance
         self.captureScreenshotsDirectory = captureScreenshotsDirectory
+        self.captureMenuBarPreviewDirectory = captureMenuBarPreviewDirectory
         self.dumpMetrics = dumpMetrics
         self.setLoginItem = setLoginItem
     }
@@ -88,6 +92,11 @@ public struct LaunchOptions: Sendable, Equatable {
                     index += 1
                     options.captureScreenshotsDirectory = arguments[index]
                 }
+            case "--capture-menubar-preview":
+                if index + 1 < arguments.count {
+                    index += 1
+                    options.captureMenuBarPreviewDirectory = arguments[index]
+                }
             case "--set-login-item":
                 if index + 1 < arguments.count {
                     index += 1
@@ -102,6 +111,8 @@ public struct LaunchOptions: Sendable, Equatable {
                     options.appearance = LaunchAppearanceOverride(rawValue: value)
                 } else if arg.hasPrefix("--capture-screenshots=") {
                     options.captureScreenshotsDirectory = String(arg.dropFirst("--capture-screenshots=".count))
+                } else if arg.hasPrefix("--capture-menubar-preview=") {
+                    options.captureMenuBarPreviewDirectory = String(arg.dropFirst("--capture-menubar-preview=".count))
                 } else if arg.hasPrefix("--set-login-item=") {
                     let value = String(arg.dropFirst("--set-login-item=".count))
                     options.setLoginItem = parseToggle(value)

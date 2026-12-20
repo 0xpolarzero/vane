@@ -18,6 +18,12 @@ if let enableLoginItem = launchOptions.setLoginItem {
     Darwin.exit(outcome.exitCode)
 }
 
+// Fast CLI menu bar visual preview generator: renders 3x Retina Dark & Light preview sheets and exits cleanly.
+if let previewDir = launchOptions.captureMenuBarPreviewDirectory {
+    let code = MenuBarPreviewRunner.run(outputDirectory: previewDir)
+    Darwin.exit(code)
+}
+
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)

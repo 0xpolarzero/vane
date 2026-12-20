@@ -1,10 +1,51 @@
 import Foundation
 import VaneCore
 
+/// Visual urgency tier for a menu bar metric readout.
+/// Normal readings stay clean monochrome to harmonize with native macOS status items;
+/// elevated/critical readings shift smoothly to warm amber and coral red.
+public enum MenuBarMetricSeverity: UInt8, Sendable, Equatable, Hashable {
+    case normal = 0
+    case elevated = 1
+    case critical = 2
+}
+
+/// Structured, immutable descriptor for a single menu bar metric slot.
+/// Feeds all 3 rendering styles (`Stacked`, `Micro-Bars`, `Minimal`) and participates directly
+/// in strict `Equatable` dirty-checking on the background telemetry queue.
+public struct MenuBarMetricItem: Sendable, Equatable, Hashable {
+    public let kind: MicroBarKind
+    public let label: String
+    public let value: String
+    public let secondaryValue: String?
+    public let barLevel: UInt8
+    public let severity: MenuBarMetricSeverity
+    public let isCharging: Bool
+
+    public init(
+        kind: MicroBarKind,
+        label: String,
+        value: String,
+        secondaryValue: String? = nil,
+        barLevel: UInt8 = 0,
+        severity: MenuBarMetricSeverity = .normal,
+        isCharging: Bool = false
+    ) {
+        self.kind = kind
+        self.label = label
+        self.value = value
+        self.secondaryValue = secondaryValue
+        self.barLevel = min(10, barLevel)
+        self.severity = severity
+        self.isCharging = isCharging
+    }
+}
+
 /// Complete value-type snapshot of what is currently displayed in the macOS menu bar.
 /// Strict `Equatable` comparison lets Vane skip `DispatchQueue.main` and `NSStatusItem` updates
 /// completely whenever a tick produces no visible change.
 public struct MenuBarRenderState: Sendable, Equatable {
+    public let items: [MenuBarMetricItem]
     public let text: String
     public let bars: [MicroBarDescriptor]
     public let style: MenuBarDisplayStyle
@@ -12,12 +53,14 @@ public struct MenuBarRenderState: Sendable, Equatable {
     public let showsFallbackGlyph: Bool
 
     public init(
+        items: [MenuBarMetricItem] = [],
         text: String,
         bars: [MicroBarDescriptor],
         style: MenuBarDisplayStyle,
         isDarkAppearance: Bool,
         showsFallbackGlyph: Bool
     ) {
+        self.items = items
         self.text = text
         self.bars = bars
         self.style = style
@@ -26,21 +69,22 @@ public struct MenuBarRenderState: Sendable, Equatable {
     }
 }
 
-/// Zero-`NumberFormatter`, aggressively dirty-checked menu bar renderer.
-/// Designed to run directly on the background telemetry serial queue so identical ticks
-/// never dispatch onto `DispatchQueue.main` and never touch `NSStatusItem`.
+/// Zero-`NumberFormatter`, aggressively dirty-checked menu bar state builder.
+/// Runs on the background telemetry serial queue so identical ticks never dispatch onto
+/// `DispatchQueue.main` and never touch `NSStatusItem`.
 public final class MenuBarRenderer: @unchecked Sendable {
     private var lastRenderedState: MenuBarRenderState?
     private var byteBuffer: [UInt8] = []
+    private var itemBuffer: [MenuBarMetricItem] = []
     private var barBuffer: [MicroBarDescriptor] = []
 
     public init() {
-        byteBuffer.reserveCapacity(96)
+        byteBuffer.reserveCapacity(64)
+        itemBuffer.reserveCapacity(7)
         barBuffer.reserveCapacity(7)
     }
 
-    /// Clears the cached last-rendered state so the next tick forces a fresh UI update
-    /// (e.g., after appearance change or explicit refresh).
+    /// Clears the cached last-rendered state so the next tick forces a fresh UI update.
     public func invalidate() {
         lastRenderedState = nil
     }
@@ -69,7 +113,7 @@ public final class MenuBarRenderer: @unchecked Sendable {
         return next
     }
 
-    /// Pure computation of `MenuBarRenderState` for a telemetry snapshot, settings, and theme.
+    /// Pure computation of structured `MenuBarRenderState` for a telemetry snapshot, settings, and theme.
     public func computeState(
         snapshot: TelemetrySnapshot,
         settings: VaneSettings,
@@ -77,6 +121,7 @@ public final class MenuBarRenderer: @unchecked Sendable {
     ) -> MenuBarRenderState {
         guard settings.hasAnyMenuBarMetricEnabled else {
             return MenuBarRenderState(
+                items: [],
                 text: "",
                 bars: [],
                 style: settings.menuBarStyle,
@@ -85,23 +130,158 @@ public final class MenuBarRenderer: @unchecked Sendable {
             )
         }
 
-        byteBuffer.removeAll(keepingCapacity: true)
+        itemBuffer.removeAll(keepingCapacity: true)
         barBuffer.removeAll(keepingCapacity: true)
 
-        switch settings.menuBarStyle {
-        case .minimal:
-            formatMinimal(snapshot: snapshot, settings: settings)
-        case .compactText:
-            formatCompactText(snapshot: snapshot, settings: settings)
-        case .microBars:
-            formatMicroBars(snapshot: snapshot, settings: settings)
+        let compactMemDecimal = (settings.menuBarStyle != .minimal)
+
+        if settings.showCPU {
+            let pct = snapshot.cpu.totalUsagePercent
+            let level = MenuBarFormatter.quantizeBarLevel(pct)
+            let value = formatString { MenuBarFormatter.appendPercent(pct, to: &$0) }
+            let item = MenuBarMetricItem(
+                kind: .cpu,
+                label: "CPU",
+                value: value,
+                barLevel: level,
+                severity: Self.loadSeverity(pct)
+            )
+            itemBuffer.append(item)
+            if settings.menuBarStyle == .microBars {
+                barBuffer.append(MicroBarDescriptor(kind: .cpu, level: level))
+            }
         }
 
-        let text = String(decoding: byteBuffer, as: UTF8.self)
-        let showFallback = text.isEmpty && barBuffer.isEmpty
+        if settings.showGPU {
+            let pct = snapshot.gpu.deviceUtilizationPercent
+            let level = MenuBarFormatter.quantizeBarLevel(pct)
+            let value = formatString { MenuBarFormatter.appendPercent(pct, to: &$0) }
+            let item = MenuBarMetricItem(
+                kind: .gpu,
+                label: "GPU",
+                value: value,
+                barLevel: level,
+                severity: Self.loadSeverity(pct)
+            )
+            itemBuffer.append(item)
+            if settings.menuBarStyle == .microBars {
+                barBuffer.append(MicroBarDescriptor(kind: .gpu, level: level))
+            }
+        }
+
+        if settings.showMemory {
+            let pct = snapshot.memory.usedPercent
+            let level = MenuBarFormatter.quantizeBarLevel(pct)
+            let value: String
+            switch settings.memoryDisplayMode {
+            case .gigabytes:
+                value = formatString {
+                    MenuBarFormatter.appendGigabytes(
+                        snapshot.memory.usedBytes,
+                        compactDecimal: compactMemDecimal,
+                        to: &$0
+                    )
+                }
+            case .percentage:
+                value = formatString { MenuBarFormatter.appendPercent(pct, to: &$0) }
+            }
+            let item = MenuBarMetricItem(
+                kind: .memory,
+                label: "RAM",
+                value: value,
+                barLevel: level,
+                severity: Self.memorySeverity(percent: pct, pressure: snapshot.memory.pressureLevel)
+            )
+            itemBuffer.append(item)
+            if settings.menuBarStyle == .microBars {
+                barBuffer.append(MicroBarDescriptor(kind: .memory, level: level))
+            }
+        }
+
+        if settings.showTemperature, let temp = snapshot.thermals.primaryTemperatureCelsius {
+            let level = Self.quantizeTemperature(temp)
+            let value = formatString { MenuBarFormatter.appendTempCelsius(temp, to: &$0) }
+            let item = MenuBarMetricItem(
+                kind: .thermal,
+                label: "TMP",
+                value: value,
+                barLevel: level,
+                severity: Self.temperatureSeverity(temp)
+            )
+            itemBuffer.append(item)
+            if settings.menuBarStyle == .microBars {
+                barBuffer.append(MicroBarDescriptor(kind: .thermal, level: level))
+            }
+        }
+
+        if settings.showFanRPM, let rpm = snapshot.thermals.maxFanRPM {
+            let maxUtilization = snapshot.thermals.fans.map(\.utilizationPercent).max() ?? 0
+            let level = MenuBarFormatter.quantizeBarLevel(maxUtilization)
+            let value = formatString { MenuBarFormatter.appendFanRPM(rpm, compact: true, to: &$0) }
+            let item = MenuBarMetricItem(
+                kind: .fan,
+                label: "FAN",
+                value: value,
+                barLevel: level,
+                severity: Self.fanSeverity(utilizationPercent: maxUtilization)
+            )
+            itemBuffer.append(item)
+            if settings.menuBarStyle == .microBars {
+                barBuffer.append(MicroBarDescriptor(kind: .fan, level: level))
+            }
+        }
+
+        if settings.showNetwork {
+            let combined = snapshot.network.downloadBytesPerSecond + snapshot.network.uploadBytesPerSecond
+            let level = Self.quantizeNetworkThroughput(combined)
+            let down = formatString { buf in
+                // UTF-8 '↓' = E2 86 93
+                buf.append(0xE2); buf.append(0x86); buf.append(0x93)
+                MenuBarFormatter.appendRateBytesPerSec(snapshot.network.downloadBytesPerSecond, to: &buf)
+            }
+            let up = formatString { buf in
+                // UTF-8 '↑' = E2 86 91
+                buf.append(0xE2); buf.append(0x86); buf.append(0x91)
+                MenuBarFormatter.appendRateBytesPerSec(snapshot.network.uploadBytesPerSecond, to: &buf)
+            }
+            let item = MenuBarMetricItem(
+                kind: .network,
+                label: "NET",
+                value: down,
+                secondaryValue: up,
+                barLevel: level,
+                severity: .normal
+            )
+            itemBuffer.append(item)
+            if settings.menuBarStyle == .microBars {
+                barBuffer.append(MicroBarDescriptor(kind: .network, level: level))
+            }
+        }
+
+        if settings.showBattery, snapshot.battery.isPresent {
+            let pct = snapshot.battery.chargePercent
+            let level = MenuBarFormatter.quantizeBarLevel(pct)
+            let value = formatString { MenuBarFormatter.appendPercent(pct, to: &$0) }
+            let item = MenuBarMetricItem(
+                kind: .battery,
+                label: "BAT",
+                value: value,
+                barLevel: level,
+                severity: Self.batterySeverity(percent: pct, isCharging: snapshot.battery.isCharging),
+                isCharging: snapshot.battery.isCharging
+            )
+            itemBuffer.append(item)
+            if settings.menuBarStyle == .microBars {
+                barBuffer.append(MicroBarDescriptor(kind: .battery, level: level))
+            }
+        }
+
+        let summaryText = buildSummaryText(items: itemBuffer, style: settings.menuBarStyle)
+        let showFallback = itemBuffer.isEmpty
 
         return MenuBarRenderState(
-            text: text,
+            items: itemBuffer,
+            text: summaryText,
             bars: barBuffer,
             style: settings.menuBarStyle,
             isDarkAppearance: isDarkAppearance,
@@ -109,217 +289,94 @@ public final class MenuBarRenderer: @unchecked Sendable {
         )
     }
 
-    // MARK: - Style Formatters
-
-    private func formatMinimal(snapshot: TelemetrySnapshot, settings: VaneSettings) {
-        let separator: StaticString = " · "
-        var hasSegment = false
-
-        let multiplePercentMetrics =
-            (settings.showCPU ? 1 : 0)
-            + (settings.showGPU ? 1 : 0)
-            + (settings.showMemory && settings.memoryDisplayMode == .percentage ? 1 : 0)
-            + (settings.showBattery && snapshot.battery.isPresent ? 1 : 0) > 1
-
-        if settings.showCPU {
-            appendSeparatorIfNeeded(separator, hasSegment: &hasSegment)
-            MenuBarFormatter.appendPercent(snapshot.cpu.totalUsagePercent, to: &byteBuffer)
-        }
-
-        if settings.showGPU {
-            appendSeparatorIfNeeded(separator, hasSegment: &hasSegment)
-            if multiplePercentMetrics {
-                MenuBarFormatter.appendLiteral("G ", to: &byteBuffer)
-            }
-            MenuBarFormatter.appendPercent(snapshot.gpu.deviceUtilizationPercent, to: &byteBuffer)
-        }
-
-        if settings.showMemory {
-            appendSeparatorIfNeeded(separator, hasSegment: &hasSegment)
-            switch settings.memoryDisplayMode {
-            case .gigabytes:
-                MenuBarFormatter.appendGigabytes(snapshot.memory.usedBytes, compactDecimal: false, to: &byteBuffer)
-            case .percentage:
-                if multiplePercentMetrics {
-                    MenuBarFormatter.appendLiteral("M ", to: &byteBuffer)
-                }
-                MenuBarFormatter.appendPercent(snapshot.memory.usedPercent, to: &byteBuffer)
-            }
-        }
-
-        if settings.showTemperature, let temp = snapshot.thermals.primaryTemperatureCelsius {
-            appendSeparatorIfNeeded(separator, hasSegment: &hasSegment)
-            MenuBarFormatter.appendTempCelsius(temp, to: &byteBuffer)
-        }
-
-        if settings.showFanRPM, let rpm = snapshot.thermals.maxFanRPM {
-            appendSeparatorIfNeeded(separator, hasSegment: &hasSegment)
-            MenuBarFormatter.appendFanRPM(rpm, compact: true, to: &byteBuffer)
-        }
-
-        if settings.showNetwork {
-            appendSeparatorIfNeeded(separator, hasSegment: &hasSegment)
-            appendNetworkPair(snapshot.network)
-        }
-
-        if settings.showBattery, snapshot.battery.isPresent {
-            appendSeparatorIfNeeded(separator, hasSegment: &hasSegment)
-            if multiplePercentMetrics {
-                MenuBarFormatter.appendLiteral("B ", to: &byteBuffer)
-            }
-            MenuBarFormatter.appendPercent(snapshot.battery.chargePercent, to: &byteBuffer)
-            if snapshot.battery.isCharging {
-                byteBuffer.append(0x2B) // '+'
-            }
-        }
-    }
-
-    private func formatCompactText(snapshot: TelemetrySnapshot, settings: VaneSettings) {
-        let separator: StaticString = "  "
-        var hasSegment = false
-
-        if settings.showCPU {
-            appendSeparatorIfNeeded(separator, hasSegment: &hasSegment)
-            MenuBarFormatter.appendLiteral("CPU ", to: &byteBuffer)
-            MenuBarFormatter.appendPercent(snapshot.cpu.totalUsagePercent, to: &byteBuffer)
-        }
-
-        if settings.showGPU {
-            appendSeparatorIfNeeded(separator, hasSegment: &hasSegment)
-            MenuBarFormatter.appendLiteral("GPU ", to: &byteBuffer)
-            MenuBarFormatter.appendPercent(snapshot.gpu.deviceUtilizationPercent, to: &byteBuffer)
-        }
-
-        if settings.showMemory {
-            appendSeparatorIfNeeded(separator, hasSegment: &hasSegment)
-            MenuBarFormatter.appendLiteral("RAM ", to: &byteBuffer)
-            switch settings.memoryDisplayMode {
-            case .gigabytes:
-                MenuBarFormatter.appendGigabytes(snapshot.memory.usedBytes, compactDecimal: true, to: &byteBuffer)
-            case .percentage:
-                MenuBarFormatter.appendPercent(snapshot.memory.usedPercent, to: &byteBuffer)
-            }
-        }
-
-        if settings.showTemperature, let temp = snapshot.thermals.primaryTemperatureCelsius {
-            appendSeparatorIfNeeded(separator, hasSegment: &hasSegment)
-            MenuBarFormatter.appendTempCelsius(temp, to: &byteBuffer)
-        }
-
-        if settings.showFanRPM, let rpm = snapshot.thermals.maxFanRPM {
-            appendSeparatorIfNeeded(separator, hasSegment: &hasSegment)
-            MenuBarFormatter.appendLiteral("FAN ", to: &byteBuffer)
-            MenuBarFormatter.appendFanRPM(rpm, compact: true, to: &byteBuffer)
-        }
-
-        if settings.showNetwork {
-            appendSeparatorIfNeeded(separator, hasSegment: &hasSegment)
-            appendNetworkPair(snapshot.network)
-        }
-
-        if settings.showBattery, snapshot.battery.isPresent {
-            appendSeparatorIfNeeded(separator, hasSegment: &hasSegment)
-            MenuBarFormatter.appendLiteral("BAT ", to: &byteBuffer)
-            MenuBarFormatter.appendPercent(snapshot.battery.chargePercent, to: &byteBuffer)
-            if snapshot.battery.isCharging {
-                byteBuffer.append(0x2B) // '+'
-            }
-        }
-    }
-
-    private func formatMicroBars(snapshot: TelemetrySnapshot, settings: VaneSettings) {
-        let separator: StaticString = " "
-        var hasSegment = false
-
-        if settings.showCPU {
-            barBuffer.append(MicroBarDescriptor(
-                kind: .cpu,
-                level: MenuBarFormatter.quantizeBarLevel(snapshot.cpu.totalUsagePercent)
-            ))
-            appendSeparatorIfNeeded(separator, hasSegment: &hasSegment)
-            MenuBarFormatter.appendPercent(snapshot.cpu.totalUsagePercent, to: &byteBuffer)
-        }
-
-        if settings.showGPU {
-            barBuffer.append(MicroBarDescriptor(
-                kind: .gpu,
-                level: MenuBarFormatter.quantizeBarLevel(snapshot.gpu.deviceUtilizationPercent)
-            ))
-            appendSeparatorIfNeeded(separator, hasSegment: &hasSegment)
-            MenuBarFormatter.appendPercent(snapshot.gpu.deviceUtilizationPercent, to: &byteBuffer)
-        }
-
-        if settings.showMemory {
-            barBuffer.append(MicroBarDescriptor(
-                kind: .memory,
-                level: MenuBarFormatter.quantizeBarLevel(snapshot.memory.usedPercent)
-            ))
-            appendSeparatorIfNeeded(separator, hasSegment: &hasSegment)
-            switch settings.memoryDisplayMode {
-            case .gigabytes:
-                MenuBarFormatter.appendGigabytes(snapshot.memory.usedBytes, compactDecimal: true, to: &byteBuffer)
-            case .percentage:
-                MenuBarFormatter.appendPercent(snapshot.memory.usedPercent, to: &byteBuffer)
-            }
-        }
-
-        if settings.showTemperature, let temp = snapshot.thermals.primaryTemperatureCelsius {
-            barBuffer.append(MicroBarDescriptor(
-                kind: .thermal,
-                level: Self.quantizeTemperature(temp)
-            ))
-            appendSeparatorIfNeeded(separator, hasSegment: &hasSegment)
-            MenuBarFormatter.appendTempCelsius(temp, to: &byteBuffer)
-        }
-
-        if settings.showFanRPM, let rpm = snapshot.thermals.maxFanRPM {
-            let maxUtilization = snapshot.thermals.fans.map(\.utilizationPercent).max() ?? 0
-            barBuffer.append(MicroBarDescriptor(
-                kind: .fan,
-                level: MenuBarFormatter.quantizeBarLevel(maxUtilization)
-            ))
-            appendSeparatorIfNeeded(separator, hasSegment: &hasSegment)
-            MenuBarFormatter.appendFanRPM(rpm, compact: true, to: &byteBuffer)
-        }
-
-        if settings.showNetwork {
-            let combined = snapshot.network.downloadBytesPerSecond + snapshot.network.uploadBytesPerSecond
-            barBuffer.append(MicroBarDescriptor(
-                kind: .network,
-                level: Self.quantizeNetworkThroughput(combined)
-            ))
-            appendSeparatorIfNeeded(separator, hasSegment: &hasSegment)
-            appendNetworkPair(snapshot.network)
-        }
-
-        if settings.showBattery, snapshot.battery.isPresent {
-            barBuffer.append(MicroBarDescriptor(
-                kind: .battery,
-                level: MenuBarFormatter.quantizeBarLevel(snapshot.battery.chargePercent)
-            ))
-            appendSeparatorIfNeeded(separator, hasSegment: &hasSegment)
-            MenuBarFormatter.appendPercent(snapshot.battery.chargePercent, to: &byteBuffer)
-        }
-    }
-
-    // MARK: - Helpers
+    // MARK: - Formatting & Threshold Helpers
 
     @inline(__always)
-    private func appendSeparatorIfNeeded(_ separator: StaticString, hasSegment: inout Bool) {
-        if hasSegment {
-            MenuBarFormatter.appendLiteral(separator, to: &byteBuffer)
-        } else {
-            hasSegment = true
-        }
+    private func formatString(_ writer: (inout [UInt8]) -> Void) -> String {
+        byteBuffer.removeAll(keepingCapacity: true)
+        writer(&byteBuffer)
+        return String(decoding: byteBuffer, as: UTF8.self)
     }
 
-    private func appendNetworkPair(_ network: NetworkSnapshot) {
-        // UTF-8 '↓' = E2 86 93, '↑' = E2 86 91
-        byteBuffer.append(0xE2); byteBuffer.append(0x86); byteBuffer.append(0x93)
-        MenuBarFormatter.appendRateBytesPerSec(network.downloadBytesPerSecond, to: &byteBuffer)
-        byteBuffer.append(0x20)
-        byteBuffer.append(0xE2); byteBuffer.append(0x86); byteBuffer.append(0x91)
-        MenuBarFormatter.appendRateBytesPerSec(network.uploadBytesPerSecond, to: &byteBuffer)
+    private func buildSummaryText(items: [MenuBarMetricItem], style: MenuBarDisplayStyle) -> String {
+        guard !items.isEmpty else { return "" }
+        byteBuffer.removeAll(keepingCapacity: true)
+
+        for (index, item) in items.enumerated() {
+            if index > 0 {
+                byteBuffer.append(0x20)
+                if style == .compactText {
+                    byteBuffer.append(0x20)
+                }
+            }
+            switch style {
+            case .compactText:
+                if item.kind == .network, let up = item.secondaryValue {
+                    byteBuffer.append(contentsOf: item.value.utf8)
+                    byteBuffer.append(0x20)
+                    byteBuffer.append(contentsOf: up.utf8)
+                } else {
+                    byteBuffer.append(contentsOf: item.label.utf8)
+                    byteBuffer.append(0x20)
+                    byteBuffer.append(contentsOf: item.value.utf8)
+                }
+            case .minimal, .microBars:
+                byteBuffer.append(contentsOf: item.value.utf8)
+                if let up = item.secondaryValue {
+                    byteBuffer.append(0x20)
+                    byteBuffer.append(contentsOf: up.utf8)
+                }
+            }
+        }
+        return String(decoding: byteBuffer, as: UTF8.self)
+    }
+
+    /// Maps CPU/GPU load % to semantic visual severity.
+    @inline(__always)
+    public static func loadSeverity(_ percent: Double) -> MenuBarMetricSeverity {
+        guard percent.isFinite else { return .normal }
+        if percent >= 92.0 { return .critical }
+        if percent >= 80.0 { return .elevated }
+        return .normal
+    }
+
+    /// Maps Memory % + macOS pressure level to semantic visual severity.
+    @inline(__always)
+    public static func memorySeverity(percent: Double, pressure: MemoryPressureLevel) -> MenuBarMetricSeverity {
+        if pressure == .critical || (percent.isFinite && percent >= 92.0) {
+            return .critical
+        }
+        if pressure == .warning || (percent.isFinite && percent >= 80.0) {
+            return .elevated
+        }
+        return .normal
+    }
+
+    /// Maps Celsius temperature to semantic visual severity.
+    @inline(__always)
+    public static func temperatureSeverity(_ celsius: Double) -> MenuBarMetricSeverity {
+        guard celsius.isFinite else { return .normal }
+        if celsius >= 95.0 { return .critical }
+        if celsius >= 82.0 { return .elevated }
+        return .normal
+    }
+
+    /// Maps fan speed utilization % to semantic visual severity.
+    @inline(__always)
+    public static func fanSeverity(utilizationPercent: Double) -> MenuBarMetricSeverity {
+        guard utilizationPercent.isFinite else { return .normal }
+        if utilizationPercent >= 92.0 { return .critical }
+        if utilizationPercent >= 75.0 { return .elevated }
+        return .normal
+    }
+
+    /// Maps battery charge % (when discharging) to semantic visual severity.
+    @inline(__always)
+    public static func batterySeverity(percent: Double, isCharging: Bool) -> MenuBarMetricSeverity {
+        guard percent.isFinite, !isCharging else { return .normal }
+        if percent <= 15.0 { return .critical }
+        if percent <= 25.0 { return .elevated }
+        return .normal
     }
 
     /// Maps 30°C...105°C linearly into 0...10 micro-bar levels.

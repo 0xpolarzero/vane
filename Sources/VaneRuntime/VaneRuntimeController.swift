@@ -46,7 +46,7 @@ public final class VaneRuntimeController {
             resolvedSettings.launchAtLogin = loginItemManager.isEnabled
         }
 
-        let statusItem = StatusItemController()
+        let statusItem = StatusItemController(appearanceOverride: options.appearance)
         self.statusItemController = statusItem
 
         let panel = VanePanelController(

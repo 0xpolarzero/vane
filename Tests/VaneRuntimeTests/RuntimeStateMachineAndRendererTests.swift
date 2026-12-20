@@ -245,7 +245,7 @@ final class RuntimeStateMachineAndRendererTests: XCTestCase {
         let renderer = MenuBarRenderer()
         let snap = makeSampleSnapshot()
 
-        // 1. Minimal style: default CPU + RAM
+        // 1. Minimal style: structured items with clean tabular values (icon drawn by bitmap renderer)
         let minimalSettings = VaneSettings(
             showCPU: true,
             showMemory: true,
@@ -253,11 +253,16 @@ final class RuntimeStateMachineAndRendererTests: XCTestCase {
             menuBarStyle: .minimal
         )
         let minimalState = renderer.computeState(snapshot: snap, settings: minimalSettings, isDarkAppearance: true)
-        XCTAssertEqual(minimalState.text, "12% · 25G")
+        XCTAssertEqual(minimalState.items.count, 2)
+        XCTAssertEqual(minimalState.items[0].kind, .cpu)
+        XCTAssertEqual(minimalState.items[0].value, "12%")
+        XCTAssertEqual(minimalState.items[1].kind, .memory)
+        XCTAssertEqual(minimalState.items[1].value, "25G")
+        XCTAssertEqual(minimalState.text, "12% 25G")
         XCTAssertTrue(minimalState.bars.isEmpty)
         XCTAssertFalse(minimalState.showsFallbackGlyph)
 
-        // 2. Compact text style: CPU + RAM + Temp
+        // 2. Stacked (`.compactText`) style: CPU + RAM + Temp
         let compactSettings = VaneSettings(
             showCPU: true,
             showMemory: true,
@@ -266,10 +271,12 @@ final class RuntimeStateMachineAndRendererTests: XCTestCase {
             menuBarStyle: .compactText
         )
         let compactState = renderer.computeState(snapshot: snap, settings: compactSettings, isDarkAppearance: true)
-        XCTAssertEqual(compactState.text, "CPU 12%  RAM 24.8G  48°")
+        XCTAssertEqual(compactState.items.map(\.label), ["CPU", "RAM", "TMP"])
+        XCTAssertEqual(compactState.items.map(\.value), ["12%", "24.8G", "48°"])
+        XCTAssertEqual(compactState.text, "CPU 12%  RAM 24.8G  TMP 48°")
         XCTAssertTrue(compactState.bars.isEmpty)
 
-        // 3. Compact text with all 7 modules enabled
+        // 3. Stacked with all 7 modules enabled (including structured Network down/up)
         let allSettings = VaneSettings(
             showCPU: true,
             showGPU: true,
@@ -282,20 +289,28 @@ final class RuntimeStateMachineAndRendererTests: XCTestCase {
             menuBarStyle: .compactText
         )
         let allCompact = renderer.computeState(snapshot: snap, settings: allSettings, isDarkAppearance: true)
-        XCTAssertEqual(allCompact.text, "CPU 12%  GPU 8%  RAM 39%  48°  FAN 2.4k  ↓1.2M ↑420K  BAT 84%+")
+        XCTAssertEqual(allCompact.items.count, 7)
+        XCTAssertEqual(allCompact.items[5].kind, .network)
+        XCTAssertEqual(allCompact.items[5].value, "↓1.2M")
+        XCTAssertEqual(allCompact.items[5].secondaryValue, "↑420K")
+        XCTAssertEqual(allCompact.items[6].kind, .battery)
+        XCTAssertEqual(allCompact.items[6].value, "84%")
+        XCTAssertTrue(allCompact.items[6].isCharging)
+        XCTAssertEqual(allCompact.text, "CPU 12%  GPU 8%  RAM 39%  TMP 48°  FAN 2.4k  ↓1.2M ↑420K  BAT 84%")
 
-        // 4. Micro-bars style: emits quantized bars + compact tabular readouts
+        // 4. Micro-bars style: paired vertical gauges + structured items
         var microSettings = allSettings
         microSettings.menuBarStyle = .microBars
         let microState = renderer.computeState(snapshot: snap, settings: microSettings, isDarkAppearance: true)
+        XCTAssertEqual(microState.items.count, 7)
         XCTAssertEqual(microState.bars.count, 7)
         XCTAssertEqual(microState.bars[0], MicroBarDescriptor(kind: .cpu, level: 1))
         XCTAssertEqual(microState.bars[1], MicroBarDescriptor(kind: .gpu, level: 1))
         XCTAssertEqual(microState.bars[2], MicroBarDescriptor(kind: .memory, level: 4))
         XCTAssertEqual(microState.bars[6], MicroBarDescriptor(kind: .battery, level: 8))
-        XCTAssertTrue(microState.text.contains("12%"))
-        XCTAssertTrue(microState.text.contains("48°"))
-        XCTAssertTrue(microState.text.contains("↓1.2M ↑420K"))
+        XCTAssertEqual(microState.items[0].barLevel, 1)
+        XCTAssertEqual(microState.items[2].barLevel, 4)
+        XCTAssertEqual(microState.items[6].barLevel, 8)
 
         // 5. All modules disabled -> fallback Vane glyph so user can never lose the status item
         let emptySettings = VaneSettings(
@@ -309,28 +324,37 @@ final class RuntimeStateMachineAndRendererTests: XCTestCase {
         )
         let fallbackState = renderer.computeState(snapshot: snap, settings: emptySettings, isDarkAppearance: true)
         XCTAssertTrue(fallbackState.showsFallbackGlyph)
+        XCTAssertTrue(fallbackState.items.isEmpty)
         XCTAssertEqual(fallbackState.text, "")
         XCTAssertTrue(fallbackState.bars.isEmpty)
     }
 
-    func testMinimalMultiPercentDisambiguationAndInvalidate() {
+    func testSeverityClassificationAndInvalidate() {
         let renderer = MenuBarRenderer()
-        let snap = makeSampleSnapshot()
-        let multiPct = VaneSettings(
+        var hotSnap = makeSampleSnapshot()
+        hotSnap.cpu.totalUsagePercent = 94.0
+        hotSnap.gpu.deviceUtilizationPercent = 82.0
+        hotSnap.memory.pressureLevel = .warning
+        hotSnap.thermals.cpuTemperatureCelsius = 88.0
+        hotSnap.battery.isCharging = false
+        hotSnap.battery.chargePercent = 12.0
+
+        let settings = VaneSettings(
             showCPU: true,
             showGPU: true,
             showMemory: true,
             memoryDisplayMode: .percentage,
+            showTemperature: true,
             showBattery: true,
-            menuBarStyle: .minimal
+            menuBarStyle: .compactText
         )
 
-        let rendered = renderer.renderIfDirty(snapshot: snap, settings: multiPct, isDarkAppearance: true)
-        XCTAssertEqual(rendered?.text, "12% · G 8% · M 39% · B 84%+")
-        XCTAssertNil(renderer.renderIfDirty(snapshot: snap, settings: multiPct, isDarkAppearance: true))
+        let rendered = renderer.renderIfDirty(snapshot: hotSnap, settings: settings, isDarkAppearance: true)
+        XCTAssertEqual(rendered?.items.map(\.severity), [.critical, .elevated, .elevated, .elevated, .critical])
+        XCTAssertNil(renderer.renderIfDirty(snapshot: hotSnap, settings: settings, isDarkAppearance: true))
 
         renderer.invalidate()
-        let afterInvalidate = renderer.renderIfDirty(snapshot: snap, settings: multiPct, isDarkAppearance: true)
+        let afterInvalidate = renderer.renderIfDirty(snapshot: hotSnap, settings: settings, isDarkAppearance: true)
         XCTAssertEqual(afterInvalidate, rendered)
     }
 
@@ -398,8 +422,7 @@ final class RuntimeStateMachineAndRendererTests: XCTestCase {
     }
 
     func testMenuBarBitmapRendererDrawsAllStylesCrispRetina() {
-        let font = NSFont.monospacedDigitSystemFont(ofSize: 12.0, weight: .medium)
-        let bitmapRenderer = MenuBarBitmapRenderer(font: font)
+        let bitmapRenderer = MenuBarBitmapRenderer()
         let renderer = MenuBarRenderer()
         let snap = makeSampleSnapshot()
 
@@ -407,25 +430,38 @@ final class RuntimeStateMachineAndRendererTests: XCTestCase {
         for style in styles {
             let settings = VaneSettings(
                 showCPU: true,
+                showGPU: true,
                 showMemory: true,
                 showTemperature: true,
-                showNetwork: style == .compactText,
+                showFanRPM: true,
+                showNetwork: true,
+                showBattery: true,
                 menuBarStyle: style
             )
             for isDark in [true, false] {
                 let state = renderer.computeState(snapshot: snap, settings: settings, isDarkAppearance: isDark)
                 let width = bitmapRenderer.measureContentWidth(for: state)
-                XCTAssertGreaterThan(width, 20.0)
+                XCTAssertGreaterThan(width, 40.0)
                 let bucket = StatusItemLengthCalculator.nextLength(
                     neededWidth: width + StatusItemLengthCalculator.horizontalPadding,
                     currentLength: 0
                 )
-                let image = bitmapRenderer.renderImage(state: state, widthPt: bucket, heightPt: 22.0, scale: 2.0)
-                XCTAssertNotNil(image)
-                XCTAssertEqual(image?.width, Int((bucket * 2.0).rounded(.up)))
-                XCTAssertEqual(image?.height, 44)
+                for heightPt: CGFloat in [24.0, 37.0] {
+                    let image = bitmapRenderer.renderImage(state: state, widthPt: bucket, heightPt: heightPt, scale: 2.0)
+                    XCTAssertNotNil(image)
+                    XCTAssertEqual(image?.width, Int((bucket * 2.0).rounded(.up)))
+                    XCTAssertEqual(image?.height, Int((heightPt * 2.0).rounded(.up)))
+                }
             }
         }
+
+        // Default Stacked CPU + RAM stays compact (under 76pt total)
+        let defaultState = renderer.computeState(snapshot: snap, settings: .default, isDarkAppearance: true)
+        let defaultLen = StatusItemLengthCalculator.nextLength(
+            neededWidth: bitmapRenderer.measureContentWidth(for: defaultState) + StatusItemLengthCalculator.horizontalPadding,
+            currentLength: 0
+        )
+        XCTAssertLessThanOrEqual(defaultLen, 76.0)
 
         let fallback = MenuBarRenderState(
             text: "",
@@ -434,9 +470,9 @@ final class RuntimeStateMachineAndRendererTests: XCTestCase {
             isDarkAppearance: true,
             showsFallbackGlyph: true
         )
-        let fallbackImg = bitmapRenderer.renderImage(state: fallback, widthPt: 30.0, heightPt: 22.0, scale: 2.0)
+        let fallbackImg = bitmapRenderer.renderImage(state: fallback, widthPt: 28.0, heightPt: 24.0, scale: 2.0)
         XCTAssertNotNil(fallbackImg)
-        XCTAssertEqual(fallbackImg?.width, 60)
-        XCTAssertEqual(fallbackImg?.height, 44)
+        XCTAssertEqual(fallbackImg?.width, 56)
+        XCTAssertEqual(fallbackImg?.height, 48)
     }
 }
