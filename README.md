@@ -19,7 +19,7 @@ Other targets: `make test` runs unit tests, `make benchmark` runs the local Rele
 
 ## What It Shows
 
-- **Menu Bar** — Toggleable CPU %, GPU %, Memory (GB or %), temperature, fan RPM, network ↓/↑, and battery % in *Minimal*, *Compact Text*, or *Micro-Bars* style. Left-click to toggle the dashboard; right-click for quick actions.
+- **Menu Bar** — Toggleable CPU %, GPU %, Memory (GB or %), temperature, fan RPM, network ↓/↑, and battery % in *Stacked*, *Micro-Bars*, or *Minimal* style. Left-click to toggle the dashboard; right-click for quick actions.
 - **Overview** — Live CPU (with P-core / E-core cluster meters), GPU, Memory breakdown, remaining Storage & disk I/O, Network throughput & Wi-Fi/VPN status, Fans & Thermals, and Battery & Power (including macOS 80% Hold).
 - **Processes** — Searchable process list sorted by CPU %, Memory, or CPU Time, with safe Quit and Force Quit for your own processes.
 - **Sensors** — All detected cooling fans (current, target, min/max RPM) and grouped hardware temperature sensors.
