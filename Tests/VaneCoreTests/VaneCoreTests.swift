@@ -58,6 +58,7 @@ final class VaneCoreTests: XCTestCase {
 
     func testSettingsPersistenceAndIdleMetricMask() {
         var settings = VaneSettings.default
+        XCTAssertEqual(settings.memoryDisplayMode, .percentage)
         XCTAssertEqual(settings.requiredIdleMetricMask, [.cpuSummary, .memory])
         XCTAssertFalse(settings.requiredIdleMetricMask.contains(.cpuPerCore))
         XCTAssertFalse(settings.requiredIdleMetricMask.contains(.processes))
@@ -71,7 +72,7 @@ final class VaneCoreTests: XCTestCase {
         settings.showNetwork = true
         settings.showBattery = true
         settings.menuBarStyle = .microBars
-        settings.memoryDisplayMode = .percentage
+        settings.memoryDisplayMode = .gigabytes
         settings.activeCadenceSeconds = 2
         settings.idleCadenceSeconds = 5
         settings.runawayAlertEnabled = true

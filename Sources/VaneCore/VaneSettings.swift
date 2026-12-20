@@ -63,7 +63,7 @@ public struct VaneSettings: Codable, Equatable, Sendable {
         showCPU: Bool = true,
         showGPU: Bool = false,
         showMemory: Bool = true,
-        memoryDisplayMode: MemoryDisplayMode = .gigabytes,
+        memoryDisplayMode: MemoryDisplayMode = .percentage,
         showTemperature: Bool = false,
         showFanRPM: Bool = false,
         showNetwork: Bool = false,
