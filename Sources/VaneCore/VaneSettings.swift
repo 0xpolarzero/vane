@@ -8,7 +8,7 @@ public enum MenuBarDisplayStyle: String, CaseIterable, Codable, Sendable, Hashab
     public var title: String {
         switch self {
         case .minimal: return "Minimal"
-        case .compactText: return "Compact Text"
+        case .compactText: return "Stacked"
         case .microBars: return "Micro-Bars"
         }
     }
