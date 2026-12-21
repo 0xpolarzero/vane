@@ -37,19 +37,194 @@ public enum StatusItemLengthCalculator {
     }
 }
 
-/// Pre-cached Retina `sRGB` CoreText + CoreGraphics menu bar renderer supporting:
+/// Zero-shaping, zero-`CTLine` cached glyph & advance table for a single `CTFont`.
+/// Avoids initializing CoreText's full `CTTypesetter` / ICU shaping tables (~2 MB idle heap)
+/// while drawing crisp Retina glyphs via `CTFontDrawGlyphs` in ~5–10 µs.
+private final class CachedGlyphFont {
+    let ctFont: CTFont
+    let capHeight: CGFloat
+    let tracking: CGFloat
+    private let asciiGlyphs: [CGGlyph]      // 0..<96 for ASCII 0x20...0x7F
+    private let asciiAdvances: [CGFloat]
+    private let asciiXOffsets: [CGFloat]
+    private var extraGlyphs: [UInt16: (glyph: CGGlyph, advance: CGFloat)] = [:]
+
+    init(font: NSFont, tracking: CGFloat = 0) {
+        let ct = font as CTFont
+        self.ctFont = ct
+        self.capHeight = CTFontGetCapHeight(ct)
+        self.tracking = tracking
+
+        var chars = [UniChar](repeating: 0, count: 96)
+        for i in 0..<96 {
+            chars[i] = UniChar(0x20 + i)
+        }
+        var glyphs = [CGGlyph](repeating: 0, count: 96)
+        var advances = [CGSize](repeating: .zero, count: 96)
+        CTFontGetGlyphsForCharacters(ct, &chars, &glyphs, 96)
+        CTFontGetAdvancesForGlyphs(ct, .horizontal, &glyphs, &advances, 96)
+
+        self.asciiGlyphs = glyphs
+        var advs = advances.map(\.width)
+        var xOffsets = [CGFloat](repeating: 0, count: 96)
+        // Enforce exact tabular (monospaced) digit widths directly in the advance table
+        // without instantiating an extra OpenType `tnum` font-feature descriptor!
+        var maxDigitWidth: CGFloat = 0
+        for digit in 0x30...0x39 {
+            maxDigitWidth = max(maxDigitWidth, advs[digit - 0x20])
+        }
+        if maxDigitWidth > 0 {
+            for digit in 0x30...0x39 {
+                let idx = digit - 0x20
+                xOffsets[idx] = (maxDigitWidth - advs[idx]) * 0.5
+                advs[idx] = maxDigitWidth
+            }
+        }
+        self.asciiAdvances = advs
+        self.asciiXOffsets = xOffsets
+
+        // Pre-cache non-ASCII telemetry glyphs: '°' (00B0), '·' (00B7), '↓' (2193), '↑' (2191)
+        let extras: [UniChar] = [0x00B0, 0x00B7, 0x2193, 0x2191]
+        for scalar in extras {
+            var c = scalar
+            var g: CGGlyph = 0
+            var adv = CGSize.zero
+            if CTFontGetGlyphsForCharacters(ct, &c, &g, 1), g != 0 {
+                CTFontGetAdvancesForGlyphs(ct, .horizontal, &g, &adv, 1)
+                extraGlyphs[scalar] = (g, adv.width)
+            }
+        }
+    }
+
+    @inline(__always)
+    func lookup(_ codeUnit: UInt16) -> (glyph: CGGlyph, advance: CGFloat, xOffset: CGFloat)? {
+        if codeUnit >= 0x20 && codeUnit <= 0x7F {
+            let idx = Int(codeUnit - 0x20)
+            let g = asciiGlyphs[idx]
+            if g != 0 || codeUnit == 0x20 {
+                return (g, asciiAdvances[idx], asciiXOffsets[idx])
+            }
+        } else if let cached = extraGlyphs[codeUnit] {
+            return (cached.glyph, cached.advance, 0)
+        }
+        return nil
+    }
+
+    func measureWidth(_ text: String, scale: CGFloat = 1.0, tracking: CGFloat = 0) -> CGFloat {
+        guard !text.isEmpty else { return 0 }
+        var total: CGFloat = 0
+        var count = 0
+        for codeUnit in text.utf16 {
+            guard let entry = lookup(codeUnit) else {
+                total += asciiAdvances[Int(0x30 - 0x20)]
+                count += 1
+                continue
+            }
+            total += entry.advance
+            count += 1
+        }
+        var width = total * scale
+        let effectiveTracking = tracking != 0 ? tracking : self.tracking
+        if count > 1 && effectiveTracking != 0 {
+            width += CGFloat(count - 1) * effectiveTracking
+        }
+        return width
+    }
+
+    func draw(
+        _ text: String,
+        atX startX: CGFloat,
+        baselineY: CGFloat,
+        scale: CGFloat = 1.0,
+        tracking: CGFloat = 0,
+        color: (CGFloat, CGFloat, CGFloat, CGFloat),
+        glyphScratch: inout [CGGlyph],
+        posScratch: inout [CGPoint],
+        in ctx: CGContext
+    ) {
+        guard !text.isEmpty else { return }
+        glyphScratch.removeAll(keepingCapacity: true)
+        posScratch.removeAll(keepingCapacity: true)
+
+        let effectiveTracking = tracking != 0 ? tracking : self.tracking
+        let textSpaceTracking = (scale > 0) ? (effectiveTracking / scale) : 0
+        var textX: CGFloat = 0
+        for codeUnit in text.utf16 {
+            guard let entry = lookup(codeUnit) else { continue }
+            glyphScratch.append(entry.glyph)
+            posScratch.append(CGPoint(x: textX + entry.xOffset, y: 0))
+            textX += entry.advance + textSpaceTracking
+        }
+        guard !glyphScratch.isEmpty else { return }
+
+        ctx.textMatrix = CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: startX, ty: baselineY)
+        ctx.setFillColor(red: color.0, green: color.1, blue: color.2, alpha: color.3)
+        glyphScratch.withUnsafeBufferPointer { gBuf in
+            posScratch.withUnsafeBufferPointer { pBuf in
+                CTFontDrawGlyphs(ctFont, gBuf.baseAddress!, pBuf.baseAddress!, gBuf.count, ctx)
+            }
+        }
+    }
+
+    /// Draws an arrow-prefixed rate string (e.g. `↓14.2M` / `↑620K`) with muted leading arrow
+    /// and full-contrast tabular digits using two fast `CTFontDrawGlyphs` calls (zero `CTLine`).
+    func drawArrowPrefixed(
+        _ text: String,
+        atX startX: CGFloat,
+        baselineY: CGFloat,
+        scale: CGFloat = 1.0,
+        arrowColor: (CGFloat, CGFloat, CGFloat, CGFloat),
+        valueColor: (CGFloat, CGFloat, CGFloat, CGFloat),
+        glyphScratch: inout [CGGlyph],
+        posScratch: inout [CGPoint],
+        in ctx: CGContext
+    ) {
+        guard !text.isEmpty else { return }
+        glyphScratch.removeAll(keepingCapacity: true)
+        posScratch.removeAll(keepingCapacity: true)
+
+        var textX: CGFloat = 0
+        for codeUnit in text.utf16 {
+            guard let entry = lookup(codeUnit) else { continue }
+            glyphScratch.append(entry.glyph)
+            posScratch.append(CGPoint(x: textX + entry.xOffset, y: 0))
+            textX += entry.advance
+        }
+        guard !glyphScratch.isEmpty else { return }
+
+        ctx.textMatrix = CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: startX, ty: baselineY)
+        glyphScratch.withUnsafeBufferPointer { gBuf in
+            posScratch.withUnsafeBufferPointer { pBuf in
+                guard let gBase = gBuf.baseAddress, let pBase = pBuf.baseAddress else { return }
+                // Leading directional arrow (`↓` or `↑`)
+                ctx.setFillColor(red: arrowColor.0, green: arrowColor.1, blue: arrowColor.2, alpha: arrowColor.3)
+                CTFontDrawGlyphs(ctFont, gBase, pBase, 1, ctx)
+                // Remaining numeric value + unit
+                if gBuf.count > 1 {
+                    ctx.setFillColor(red: valueColor.0, green: valueColor.1, blue: valueColor.2, alpha: valueColor.3)
+                    CTFontDrawGlyphs(ctFont, gBase + 1, pBase + 1, gBuf.count - 1, ctx)
+                }
+            }
+        }
+    }
+}
+
+/// Ultra-lean, zero-jitter Retina CoreText + CoreGraphics menu bar renderer supporting:
 /// - **Stacked** (`.compactText`, default): crisp 2-line uppercase micro-label over tabular value (Network stacks `↓` over `↑`).
 /// - **Micro-Bars** (`.microBars`): paired slender vertical rounded gauge directly beside each metric's stacked column.
 /// - **Minimal** (`.minimal`): single-line crisp `11×11pt` vector micro-glyph + cap-height-aligned tabular value.
 ///
-/// Renders into a single reusable `sRGB` bitmap `CGContext` -> `CALayer.contents` so
-/// `NSStatusBarButtonCell`, `CoreAutoLayout`, and `-[NSStatusItem _adjustLength]` never run on ticks.
+/// Enforces a strict **zero-jitter fixed-slot width invariant**: every metric column is sized
+/// from its canonical maximum readout (`"100%"`, `"99.9G"`, `"100°"`, `"9.9k"`, `"↓99.9M"`),
+/// never from live digit counts, so columns and `statusItem.length` never slide by even 0.5pt
+/// when CPU jumps between `4%` and `100%`.
 public final class MenuBarBitmapRenderer {
-    private static let sRGBSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    private static let deviceRGBSpace = CGColorSpaceCreateDeviceRGB()
 
     // Layout constants
-    private static let columnGap: CGFloat = 9.0
-    private static let microBarsUnitGap: CGFloat = 10.5
+    private static let columnGap: CGFloat = 8.0
+    private static let minimalUnitGap: CGFloat = 7.0
+    private static let microBarsUnitGap: CGFloat = 9.5
     private static let barWidth: CGFloat = 3.0
     private static let barHeight: CGFloat = 14.5
     private static let barToColumnGap: CGFloat = 3.5
@@ -57,106 +232,103 @@ public final class MenuBarBitmapRenderer {
     private static let iconToValueGap: CGFloat = 3.5
     private static let stackedLabelGap: CGFloat = 1.9
     private static let networkLineGap: CGFloat = 2.0
+    private static let minimalNetworkRateGap: CGFloat = 4.5
 
-    // Pre-cached CoreText fonts & exact cap heights
-    private let labelFont: CTFont
-    private let stackedValueFont: CTFont
-    private let networkValueFont: CTFont
-    private let minimalValueFont: CTFont
+    // Relative text scales sharing ONE SFNS variable-font instance (~800 KB saved per eliminated weight)
+    private static let baseFontSize: CGFloat = 10.5
+    private static let labelScale: CGFloat = 7.5 / 10.5
+    private static let labelTracking: CGFloat = 0.40
+    private static let networkScale: CGFloat = 9.0 / 10.5
+    private static let minimalScale: CGFloat = 11.5 / 10.5
 
-    private let labelCapHeight: CGFloat
-    private let stackedValueCapHeight: CGFloat
-    private let networkValueCapHeight: CGFloat
-    private let minimalValueCapHeight: CGFloat
+    // Single lazily instantiated SF Pro font (tabular digit advances enforced in CachedGlyphFont).
+    private lazy var sharedFont = CachedGlyphFont(
+        font: NSFont.systemFont(ofSize: Self.baseFontSize, weight: .semibold)
+    )
 
-    // Stable minimum slot widths so 1-digit <-> 2-digit flips never cause horizontal jitter
-    private let stackedPercentSlotWidth: CGFloat
-    private let stackedTempSlotWidth: CGFloat
+    // Canonical maximum fixed slot widths (zero horizontal jitter from 0%..100% across all styles!)
+    private lazy var stackedPercentSlotWidth: CGFloat = ceil(
+        max(sharedFont.measureWidth("RAM", scale: Self.labelScale, tracking: Self.labelTracking),
+            sharedFont.measureWidth("100%"))
+    )
+    private lazy var stackedMemoryGBSlotWidth: CGFloat = ceil(
+        max(sharedFont.measureWidth("RAM", scale: Self.labelScale, tracking: Self.labelTracking),
+            sharedFont.measureWidth("99.9G"))
+    )
+    private lazy var stackedTempSlotWidth: CGFloat = ceil(
+        max(sharedFont.measureWidth("TMP", scale: Self.labelScale, tracking: Self.labelTracking),
+            sharedFont.measureWidth("100°"))
+    )
+    private lazy var stackedFanSlotWidth: CGFloat = ceil(
+        max(sharedFont.measureWidth("FAN", scale: Self.labelScale, tracking: Self.labelTracking),
+            sharedFont.measureWidth("9.9k"))
+    )
+    private lazy var stackedNetworkSlotWidth: CGFloat = ceil(
+        sharedFont.measureWidth("↓99.9M", scale: Self.networkScale)
+    )
 
-    // Pre-cached CFDictionary attributes (zero Swift->NSDictionary bridging on ticks!)
-    private struct ThemeAttributeCache {
-        let labelAttrs: CFDictionary
-        let stackedValueAttrs: [MenuBarMetricSeverity: CFDictionary]
-        let networkValueAttrs: CFDictionary
-        let networkArrowAttrs: CFDictionary
-        let minimalValueAttrs: [MenuBarMetricSeverity: CFDictionary]
-        let minimalArrowAttrs: CFDictionary
-        let cachedLabels: [String: (line: CTLine, width: CGFloat)]
-    }
+    private lazy var minimalPercentSlotWidth: CGFloat = ceil(
+        sharedFont.measureWidth("100%", scale: Self.minimalScale)
+    )
+    private lazy var minimalMemoryGBSlotWidth: CGFloat = ceil(
+        sharedFont.measureWidth("100G", scale: Self.minimalScale)
+    )
+    private lazy var minimalTempSlotWidth: CGFloat = ceil(
+        sharedFont.measureWidth("100°", scale: Self.minimalScale)
+    )
+    private lazy var minimalFanSlotWidth: CGFloat = ceil(
+        sharedFont.measureWidth("9.9k", scale: Self.minimalScale)
+    )
+    private lazy var minimalNetworkRateSlotWidth: CGFloat = ceil(
+        sharedFont.measureWidth("↓99.9M", scale: Self.minimalScale)
+    )
 
-    private let darkAttrs: ThemeAttributeCache
-    private let lightAttrs: ThemeAttributeCache
-
-    // Single reusable bitmap CGContext
+    // Reusable scratch buffers & single bitmap CGContext (zero per-tick heap allocations)
+    private var glyphScratch: [CGGlyph] = []
+    private var posScratch: [CGPoint] = []
     private var context: CGContext?
     private var contextPixelWidth: Int = 0
     private var contextPixelHeight: Int = 0
 
     public init() {
-        let lblFont = NSFont.systemFont(ofSize: 7.5, weight: .bold) as CTFont
-        let valFont = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold) as CTFont
-        let netFont = NSFont.monospacedDigitSystemFont(ofSize: 9.0, weight: .semibold) as CTFont
-        let minFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium) as CTFont
-
-        self.labelFont = lblFont
-        self.stackedValueFont = valFont
-        self.networkValueFont = netFont
-        self.minimalValueFont = minFont
-
-        self.labelCapHeight = CTFontGetCapHeight(lblFont)
-        self.stackedValueCapHeight = CTFontGetCapHeight(valFont)
-        self.networkValueCapHeight = CTFontGetCapHeight(netFont)
-        self.minimalValueCapHeight = CTFontGetCapHeight(minFont)
-
-        self.darkAttrs = Self.buildThemeCache(
-            isDark: true,
-            labelFont: lblFont,
-            stackedValueFont: valFont,
-            networkValueFont: netFont,
-            minimalValueFont: minFont
-        )
-        self.lightAttrs = Self.buildThemeCache(
-            isDark: false,
-            labelFont: lblFont,
-            stackedValueFont: valFont,
-            networkValueFont: netFont,
-            minimalValueFont: minFont
-        )
-
-        let normalStacked = self.darkAttrs.stackedValueAttrs[.normal]!
-        self.stackedPercentSlotWidth = ceil(Self.measureLine("99%", attrs: normalStacked).width)
-        self.stackedTempSlotWidth = ceil(Self.measureLine("88°", attrs: normalStacked).width)
+        glyphScratch.reserveCapacity(16)
+        posScratch.reserveCapacity(16)
     }
 
-    /// Measures exact visual content width in points (excluding outer status-item padding).
+    /// Measures deterministic visual content width in points (depends strictly on enabled modules + style,
+    /// NEVER on live numeric values, guaranteeing 0.0pt slide across 0%..100%).
     public func measureContentWidth(for state: MenuBarRenderState) -> CGFloat {
         if state.showsFallbackGlyph || state.items.isEmpty {
             return 16.0
         }
 
-        let cache = state.isDarkAppearance ? darkAttrs : lightAttrs
+        let unitGap: CGFloat
+        switch state.style {
+        case .compactText: unitGap = Self.columnGap
+        case .microBars: unitGap = Self.microBarsUnitGap
+        case .minimal: unitGap = Self.minimalUnitGap
+        }
         var totalWidth: CGFloat = 0
 
-        let unitGap = (state.style == .microBars) ? Self.microBarsUnitGap : Self.columnGap
         for (index, item) in state.items.enumerated() {
             if index > 0 {
                 totalWidth += unitGap
             }
             switch state.style {
             case .compactText:
-                totalWidth += measureStackedColumnWidth(item: item, cache: cache)
+                totalWidth += canonicalStackedColumnWidth(for: item)
             case .microBars:
-                totalWidth += Self.barWidth + Self.barToColumnGap + measureStackedColumnWidth(item: item, cache: cache)
+                totalWidth += Self.barWidth + Self.barToColumnGap + canonicalStackedColumnWidth(for: item)
             case .minimal:
                 let iconAdvance: CGFloat = (item.kind == .network) ? 0 : (Self.iconSize + Self.iconToValueGap)
-                totalWidth += iconAdvance + measureMinimalValueWidth(item: item, cache: cache)
+                totalWidth += iconAdvance + canonicalMinimalValueWidth(for: item)
             }
         }
 
         return ceil(totalWidth)
     }
 
-    /// Renders `state` into a crisp Retina `sRGB` `CGImage` sized to `(widthPt, heightPt)`.
+    /// Renders `state` into a crisp Retina `CGImage` sized to `(widthPt, heightPt)`.
     public func renderImage(
         state: MenuBarRenderState,
         widthPt: CGFloat,
@@ -207,11 +379,15 @@ public final class MenuBarBitmapRenderer {
             return
         }
 
-        let cache = state.isDarkAppearance ? darkAttrs : lightAttrs
         let contentWidth = measureContentWidth(for: state)
         var cursorX = originX + Self.snap((widthPt - contentWidth) * 0.5, scale: scale)
+        let unitGap: CGFloat
+        switch state.style {
+        case .compactText: unitGap = Self.columnGap
+        case .microBars: unitGap = Self.microBarsUnitGap
+        case .minimal: unitGap = Self.minimalUnitGap
+        }
 
-        let unitGap = (state.style == .microBars) ? Self.microBarsUnitGap : Self.columnGap
         for (index, item) in state.items.enumerated() {
             if index > 0 {
                 cursorX += unitGap
@@ -219,15 +395,15 @@ public final class MenuBarBitmapRenderer {
 
             switch state.style {
             case .compactText:
-                let colW = measureStackedColumnWidth(item: item, cache: cache)
+                let colW = canonicalStackedColumnWidth(for: item)
                 drawStackedColumn(
                     item: item,
                     atX: cursorX,
                     originY: originY,
                     columnWidth: colW,
                     heightPt: heightPt,
+                    isDark: state.isDarkAppearance,
                     scale: scale,
-                    cache: cache,
                     in: ctx
                 )
                 cursorX += colW
@@ -243,15 +419,15 @@ public final class MenuBarBitmapRenderer {
                     in: ctx
                 )
                 cursorX += Self.barWidth + Self.barToColumnGap
-                let colW = measureStackedColumnWidth(item: item, cache: cache)
+                let colW = canonicalStackedColumnWidth(for: item)
                 drawStackedColumn(
                     item: item,
                     atX: cursorX,
                     originY: originY,
                     columnWidth: colW,
                     heightPt: heightPt,
+                    isDark: state.isDarkAppearance,
                     scale: scale,
-                    cache: cache,
                     in: ctx
                 )
                 cursorX += colW
@@ -270,54 +446,54 @@ public final class MenuBarBitmapRenderer {
                     cursorX += Self.iconSize + Self.iconToValueGap
                 }
 
-                let valW = drawMinimalValue(
+                let slotW = canonicalMinimalValueWidth(for: item)
+                drawMinimalValue(
                     item: item,
                     atX: cursorX,
                     originY: originY,
                     heightPt: heightPt,
+                    isDark: state.isDarkAppearance,
                     scale: scale,
-                    cache: cache,
                     in: ctx
                 )
-                cursorX += valW
+                cursorX += slotW
             }
         }
     }
 
-    // MARK: - Stacked Column Rendering (`.compactText` & `.microBars`)
+    // MARK: - Canonical Fixed-Slot Widths (Zero Horizontal Jitter)
 
-    private func measureStackedColumnWidth(item: MenuBarMetricItem, cache: ThemeAttributeCache) -> CGFloat {
-        if item.kind == .network, let up = item.secondaryValue {
-            let downW = Self.makeArrowPrefixedLine(
-                item.value,
-                arrowAttrs: cache.networkArrowAttrs,
-                valueAttrs: cache.networkValueAttrs
-            ).width
-            let upW = Self.makeArrowPrefixedLine(
-                up,
-                arrowAttrs: cache.networkArrowAttrs,
-                valueAttrs: cache.networkValueAttrs
-            ).width
-            return ceil(max(downW, upW))
-        }
-
-        let labelW = cache.cachedLabels[item.label]?.width
-            ?? Self.measureLine(item.label, attrs: cache.labelAttrs).width
-        let valueAttrs = cache.stackedValueAttrs[item.severity] ?? cache.stackedValueAttrs[.normal]!
-        let valueW = Self.measureLine(item.value, attrs: valueAttrs).width
-
-        let minSlot: CGFloat
+    private func canonicalStackedColumnWidth(for item: MenuBarMetricItem) -> CGFloat {
         switch item.kind {
-        case .cpu, .gpu, .memory, .battery:
-            minSlot = item.value.hasSuffix("%") ? stackedPercentSlotWidth : 0
+        case .cpu, .gpu, .battery:
+            return stackedPercentSlotWidth
+        case .memory:
+            return item.value.hasSuffix("%") ? stackedPercentSlotWidth : stackedMemoryGBSlotWidth
         case .thermal:
-            minSlot = stackedTempSlotWidth
-        case .fan, .network:
-            minSlot = 0
+            return stackedTempSlotWidth
+        case .fan:
+            return stackedFanSlotWidth
+        case .network:
+            return stackedNetworkSlotWidth
         }
-
-        return ceil(max(minSlot, max(labelW, valueW)))
     }
+
+    private func canonicalMinimalValueWidth(for item: MenuBarMetricItem) -> CGFloat {
+        switch item.kind {
+        case .cpu, .gpu, .battery:
+            return minimalPercentSlotWidth
+        case .memory:
+            return item.value.hasSuffix("%") ? minimalPercentSlotWidth : minimalMemoryGBSlotWidth
+        case .thermal:
+            return minimalTempSlotWidth
+        case .fan:
+            return minimalFanSlotWidth
+        case .network:
+            return minimalNetworkRateSlotWidth * 2.0 + Self.minimalNetworkRateGap
+        }
+    }
+
+    // MARK: - Stacked Column Rendering (`.compactText` & `.microBars`)
 
     private func drawStackedColumn(
         item: MenuBarMetricItem,
@@ -325,60 +501,85 @@ public final class MenuBarBitmapRenderer {
         originY: CGFloat,
         columnWidth: CGFloat,
         heightPt: CGFloat,
+        isDark: Bool,
         scale: CGFloat,
-        cache: ThemeAttributeCache,
         in ctx: CGContext
     ) {
+        let font = sharedFont
         if item.kind == .network, let up = item.secondaryValue {
-            let downLine = Self.makeArrowPrefixedLine(
-                item.value,
-                arrowAttrs: cache.networkArrowAttrs,
-                valueAttrs: cache.networkValueAttrs
-            )
-            let upLine = Self.makeArrowPrefixedLine(
-                up,
-                arrowAttrs: cache.networkArrowAttrs,
-                valueAttrs: cache.networkValueAttrs
-            )
+            let downW = font.measureWidth(item.value, scale: Self.networkScale)
+            let upW = font.measureWidth(up, scale: Self.networkScale)
+            let netCap = font.capHeight * Self.networkScale
 
-            let totalH = networkValueCapHeight * 2.0 + Self.networkLineGap
+            let totalH = netCap * 2.0 + Self.networkLineGap
             let bottomBaseline = originY + Self.snap((heightPt - totalH) * 0.5, scale: scale)
-            let topBaseline = originY + Self.snap(((heightPt - totalH) * 0.5) + networkValueCapHeight + Self.networkLineGap, scale: scale)
+            let topBaseline = originY + Self.snap(((heightPt - totalH) * 0.5) + netCap + Self.networkLineGap, scale: scale)
 
-            // Right-align both network rates so unit suffixes (K/M/G) align crisply.
-            let downX = columnX + Self.snap(columnWidth - downLine.width, scale: scale)
-            let upX = columnX + Self.snap(columnWidth - upLine.width, scale: scale)
+            let arrowColor = Self.arrowColorComponents(isDark: isDark)
+            let valueColor = Self.primaryColorComponents(isDark: isDark, severity: .normal)
 
-            ctx.textPosition = CGPoint(x: downX, y: topBaseline)
-            CTLineDraw(downLine.line, ctx)
-            ctx.textPosition = CGPoint(x: upX, y: bottomBaseline)
-            CTLineDraw(upLine.line, ctx)
+            // Right-align both rates inside the fixed canonical network slot so units stay anchored.
+            let downX = columnX + Self.snap(columnWidth - downW, scale: scale)
+            let upX = columnX + Self.snap(columnWidth - upW, scale: scale)
+
+            font.drawArrowPrefixed(
+                item.value,
+                atX: downX,
+                baselineY: topBaseline,
+                scale: Self.networkScale,
+                arrowColor: arrowColor,
+                valueColor: valueColor,
+                glyphScratch: &glyphScratch,
+                posScratch: &posScratch,
+                in: ctx
+            )
+            font.drawArrowPrefixed(
+                up,
+                atX: upX,
+                baselineY: bottomBaseline,
+                scale: Self.networkScale,
+                arrowColor: arrowColor,
+                valueColor: valueColor,
+                glyphScratch: &glyphScratch,
+                posScratch: &posScratch,
+                in: ctx
+            )
             return
         }
 
-        let labelPair: (line: CTLine, width: CGFloat)
-        if let cached = cache.cachedLabels[item.label] {
-            labelPair = cached
-        } else {
-            labelPair = Self.measureLine(item.label, attrs: cache.labelAttrs)
-        }
+        let labelW = font.measureWidth(item.label, scale: Self.labelScale, tracking: Self.labelTracking)
+        let valueW = font.measureWidth(item.value)
+        let labelCap = font.capHeight * Self.labelScale
+        let valCap = font.capHeight
 
-        let valueAttrs = cache.stackedValueAttrs[item.severity] ?? cache.stackedValueAttrs[.normal]!
-        let valuePair = Self.measureLine(item.value, attrs: valueAttrs)
-
-        let totalH = labelCapHeight + Self.stackedLabelGap + stackedValueCapHeight
+        let totalH = labelCap + Self.stackedLabelGap + valCap
         let valueBaseline = originY + Self.snap((heightPt - totalH) * 0.5, scale: scale)
-        let labelBaseline = originY + Self.snap(((heightPt - totalH) * 0.5) + stackedValueCapHeight + Self.stackedLabelGap, scale: scale)
+        let labelBaseline = originY + Self.snap(((heightPt - totalH) * 0.5) + valCap + Self.stackedLabelGap, scale: scale)
 
-        // Center both micro-label and value horizontally inside the stable column slot.
-        let labelX = columnX + Self.snap((columnWidth - labelPair.width) * 0.5, scale: scale)
-        let valueX = columnX + Self.snap((columnWidth - valuePair.width) * 0.5, scale: scale)
+        // Center label and value inside the fixed canonical column so adjacent columns never move.
+        let labelX = columnX + Self.snap((columnWidth - labelW) * 0.5, scale: scale)
+        let valueX = columnX + Self.snap((columnWidth - valueW) * 0.5, scale: scale)
 
-        ctx.textPosition = CGPoint(x: labelX, y: labelBaseline)
-        CTLineDraw(labelPair.line, ctx)
-
-        ctx.textPosition = CGPoint(x: valueX, y: valueBaseline)
-        CTLineDraw(valuePair.line, ctx)
+        font.draw(
+            item.label,
+            atX: labelX,
+            baselineY: labelBaseline,
+            scale: Self.labelScale,
+            tracking: Self.labelTracking,
+            color: Self.labelColorComponents(isDark: isDark),
+            glyphScratch: &glyphScratch,
+            posScratch: &posScratch,
+            in: ctx
+        )
+        font.draw(
+            item.value,
+            atX: valueX,
+            baselineY: valueBaseline,
+            color: Self.primaryColorComponents(isDark: isDark, severity: item.severity),
+            glyphScratch: &glyphScratch,
+            posScratch: &posScratch,
+            in: ctx
+        )
     }
 
     // MARK: - Paired Vertical Micro-Bar Gauge (`.microBars`)
@@ -397,7 +598,6 @@ public final class MenuBarBitmapRenderer {
         let radius = Self.barWidth * 0.5
         let trackPath = CGPath(roundedRect: trackRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
 
-        // Subtle pill track
         let trackRGBA: (CGFloat, CGFloat, CGFloat, CGFloat) = isDark
             ? (1.0, 1.0, 1.0, 0.16)
             : (0.0, 0.0, 0.0, 0.14)
@@ -407,7 +607,6 @@ public final class MenuBarBitmapRenderer {
 
         guard item.barLevel > 0 else { return }
 
-        // Clip fill strictly inside the rounded pill track for crisp corners at every level.
         ctx.saveGState()
         ctx.addPath(trackPath)
         ctx.clip()
@@ -426,64 +625,66 @@ public final class MenuBarBitmapRenderer {
 
     // MARK: - Single-Line Minimal Value & Vector Micro-Glyphs (`.minimal`)
 
-    private func measureMinimalValueWidth(item: MenuBarMetricItem, cache: ThemeAttributeCache) -> CGFloat {
-        if item.kind == .network, let up = item.secondaryValue {
-            let downW = Self.makeArrowPrefixedLine(
-                item.value,
-                arrowAttrs: cache.minimalArrowAttrs,
-                valueAttrs: cache.minimalValueAttrs[.normal]!
-            ).width
-            let upW = Self.makeArrowPrefixedLine(
-                up,
-                arrowAttrs: cache.minimalArrowAttrs,
-                valueAttrs: cache.minimalValueAttrs[.normal]!
-            ).width
-            return ceil(downW + 4.5 + upW)
-        }
-
-        let attrs = cache.minimalValueAttrs[item.severity] ?? cache.minimalValueAttrs[.normal]!
-        return ceil(Self.measureLine(item.value, attrs: attrs).width)
-    }
-
     private func drawMinimalValue(
         item: MenuBarMetricItem,
         atX startX: CGFloat,
         originY: CGFloat,
         heightPt: CGFloat,
+        isDark: Bool,
         scale: CGFloat,
-        cache: ThemeAttributeCache,
         in ctx: CGContext
-    ) -> CGFloat {
+    ) {
+        let font = sharedFont
+        let minCap = font.capHeight * Self.minimalScale
         // Strictly align by CTFontGetCapHeight so single-line digits match macOS's native menu bar clock optically!
-        let baselineY = originY + Self.snap((heightPt - minimalValueCapHeight) * 0.5, scale: scale)
+        let baselineY = originY + Self.snap((heightPt - minCap) * 0.5, scale: scale)
 
         if item.kind == .network, let up = item.secondaryValue {
-            let downPair = Self.makeArrowPrefixedLine(
+            let rateSlot = minimalNetworkRateSlotWidth
+            let arrowColor = Self.arrowColorComponents(isDark: isDark)
+            let valueColor = Self.primaryColorComponents(isDark: isDark, severity: .normal)
+
+            // Left-align each rate inside its fixed arrow slot so `↓` and `↑` stay anchored with zero slide.
+            let downX = startX
+            let upX = startX + rateSlot + Self.minimalNetworkRateGap
+
+            font.drawArrowPrefixed(
                 item.value,
-                arrowAttrs: cache.minimalArrowAttrs,
-                valueAttrs: cache.minimalValueAttrs[.normal]!
+                atX: downX,
+                baselineY: baselineY,
+                scale: Self.minimalScale,
+                arrowColor: arrowColor,
+                valueColor: valueColor,
+                glyphScratch: &glyphScratch,
+                posScratch: &posScratch,
+                in: ctx
             )
-            let upPair = Self.makeArrowPrefixedLine(
+            font.drawArrowPrefixed(
                 up,
-                arrowAttrs: cache.minimalArrowAttrs,
-                valueAttrs: cache.minimalValueAttrs[.normal]!
+                atX: upX,
+                baselineY: baselineY,
+                scale: Self.minimalScale,
+                arrowColor: arrowColor,
+                valueColor: valueColor,
+                glyphScratch: &glyphScratch,
+                posScratch: &posScratch,
+                in: ctx
             )
-
-            ctx.textPosition = CGPoint(x: startX, y: baselineY)
-            CTLineDraw(downPair.line, ctx)
-
-            let upX = startX + Self.snap(downPair.width + 4.5, scale: scale)
-            ctx.textPosition = CGPoint(x: upX, y: baselineY)
-            CTLineDraw(upPair.line, ctx)
-
-            return ceil(downPair.width + 4.5 + upPair.width)
+            return
         }
 
-        let attrs = cache.minimalValueAttrs[item.severity] ?? cache.minimalValueAttrs[.normal]!
-        let pair = Self.measureLine(item.value, attrs: attrs)
-        ctx.textPosition = CGPoint(x: startX, y: baselineY)
-        CTLineDraw(pair.line, ctx)
-        return ceil(pair.width)
+        // Left-align value directly beside its icon inside the fixed canonical slot:
+        // keeps strong icon↔value proximity while pinning every following icon at exact X (0pt jitter).
+        font.draw(
+            item.value,
+            atX: startX,
+            baselineY: baselineY,
+            scale: Self.minimalScale,
+            color: Self.primaryColorComponents(isDark: isDark, severity: item.severity),
+            glyphScratch: &glyphScratch,
+            posScratch: &posScratch,
+            in: ctx
+        )
     }
 
     private func drawMicroGlyph(
@@ -504,12 +705,10 @@ public final class MenuBarBitmapRenderer {
 
         switch item.kind {
         case .cpu:
-            // Sleek microchip: 6×6 rounded body + 2×2 core + 8 perimeter pins
             let body = CGRect(x: ox + 2.5, y: oy + 2.5, width: 6.0, height: 6.0)
             ctx.addPath(CGPath(roundedRect: body, cornerWidth: 1.3, cornerHeight: 1.3, transform: nil))
             ctx.strokePath()
             ctx.fill(CGRect(x: ox + 4.5, y: oy + 4.5, width: 2.0, height: 2.0))
-            // Pins (top, bottom, left, right)
             for p: CGFloat in [4.2, 6.8] {
                 ctx.move(to: CGPoint(x: ox + p, y: oy + 8.6))
                 ctx.addLine(to: CGPoint(x: ox + p, y: oy + 10.2))
@@ -523,7 +722,6 @@ public final class MenuBarBitmapRenderer {
             ctx.strokePath()
 
         case .gpu:
-            // Stacked parallel compute layers (top diamond + lower chevron)
             ctx.move(to: CGPoint(x: ox + 5.5, y: oy + 9.8))
             ctx.addLine(to: CGPoint(x: ox + 9.8, y: oy + 7.2))
             ctx.addLine(to: CGPoint(x: ox + 5.5, y: oy + 4.6))
@@ -537,7 +735,6 @@ public final class MenuBarBitmapRenderer {
             ctx.strokePath()
 
         case .memory:
-            // Horizontal RAM DIMM stick + 2 memory dies + 3 gold pins
             let stick = CGRect(x: ox + 1.0, y: oy + 3.4, width: 9.0, height: 5.2)
             ctx.addPath(CGPath(roundedRect: stick, cornerWidth: 1.2, cornerHeight: 1.2, transform: nil))
             ctx.strokePath()
@@ -550,7 +747,6 @@ public final class MenuBarBitmapRenderer {
             ctx.strokePath()
 
         case .thermal:
-            // Crisp thermometer stem + bulb
             ctx.setLineWidth(1.15)
             let stem = CGRect(x: ox + 4.2, y: oy + 4.3, width: 2.6, height: 5.7)
             ctx.addPath(CGPath(roundedRect: stem, cornerWidth: 1.3, cornerHeight: 1.3, transform: nil))
@@ -561,7 +757,6 @@ public final class MenuBarBitmapRenderer {
             ctx.strokePath()
 
         case .fan:
-            // Crisp 3-blade filled fan impeller + center hub (reads cleanly at 11×11pt like SF Symbols fan)
             let cx = ox + 5.5
             let cy = oy + 5.5
             for k in 0..<3 {
@@ -589,15 +784,12 @@ public final class MenuBarBitmapRenderer {
             ctx.fillEllipse(in: CGRect(x: cx - 1.35, y: cy - 1.35, width: 2.7, height: 2.7))
 
         case .network:
-            // Paired vertical down & up arrows
             ctx.setLineWidth(1.15)
-            // Down arrow (left)
             ctx.move(to: CGPoint(x: ox + 3.4, y: oy + 9.2))
             ctx.addLine(to: CGPoint(x: ox + 3.4, y: oy + 2.0))
             ctx.move(to: CGPoint(x: ox + 1.5, y: oy + 4.0))
             ctx.addLine(to: CGPoint(x: ox + 3.4, y: oy + 1.9))
             ctx.addLine(to: CGPoint(x: ox + 5.3, y: oy + 4.0))
-            // Up arrow (right)
             ctx.move(to: CGPoint(x: ox + 7.6, y: oy + 1.8))
             ctx.addLine(to: CGPoint(x: ox + 7.6, y: oy + 9.0))
             ctx.move(to: CGPoint(x: ox + 5.7, y: oy + 7.0))
@@ -606,13 +798,10 @@ public final class MenuBarBitmapRenderer {
             ctx.strokePath()
 
         case .battery:
-            // Horizontal battery capsule + terminal nub + proportional inner bar
             let body = CGRect(x: ox + 0.8, y: oy + 2.7, width: 8.2, height: 5.6)
             ctx.addPath(CGPath(roundedRect: body, cornerWidth: 1.5, cornerHeight: 1.5, transform: nil))
             ctx.strokePath()
-            // Terminal nub
             ctx.fill(CGRect(x: ox + 9.3, y: oy + 4.3, width: 1.1, height: 2.4))
-            // Inner level fill
             let maxInnerW: CGFloat = 5.4
             let innerW = max(1.2, maxInnerW * CGFloat(item.barLevel) / 10.0)
             let innerRect = CGRect(x: ox + 2.2, y: oy + 4.1, width: innerW, height: 2.8)
@@ -646,7 +835,7 @@ public final class MenuBarBitmapRenderer {
         ctx.restoreGState()
     }
 
-    // MARK: - CoreGraphics / CoreText Helpers
+    // MARK: - CoreGraphics & Palette Helpers
 
     private func ensureContext(pixelWidth: Int, pixelHeight: Int) -> CGContext? {
         if let existing = context, contextPixelWidth == pixelWidth, contextPixelHeight == pixelHeight {
@@ -658,7 +847,7 @@ public final class MenuBarBitmapRenderer {
             height: pixelHeight,
             bitsPerComponent: 8,
             bytesPerRow: 0,
-            space: Self.sRGBSpace,
+            space: Self.deviceRGBSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else {
             return nil
@@ -674,33 +863,12 @@ public final class MenuBarBitmapRenderer {
         (value * scale).rounded() / scale
     }
 
-    private static func measureLine(_ text: String, attrs: CFDictionary) -> (line: CTLine, width: CGFloat) {
-        let attr = CFAttributedStringCreate(kCFAllocatorDefault, text as CFString, attrs)!
-        let line = CTLineCreateWithAttributedString(attr)
-        let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-        return (line, width)
+    private static func labelColorComponents(isDark: Bool) -> (CGFloat, CGFloat, CGFloat, CGFloat) {
+        isDark ? (1.0, 1.0, 1.0, 0.58) : (0.0, 0.0, 0.0, 0.55)
     }
 
-    private static func makeArrowPrefixedLine(
-        _ text: String,
-        arrowAttrs: CFDictionary,
-        valueAttrs: CFDictionary
-    ) -> (line: CTLine, width: CGFloat) {
-        let cfStr = text as CFString
-        let len = CFStringGetLength(cfStr)
-        let mutable = CFAttributedStringCreateMutable(kCFAllocatorDefault, len)!
-        CFAttributedStringReplaceString(mutable, CFRange(location: 0, length: 0), cfStr)
-        CFAttributedStringSetAttributes(mutable, CFRange(location: 0, length: len), valueAttrs, true)
-        if len > 1 {
-            CFAttributedStringSetAttributes(mutable, CFRange(location: 0, length: 1), arrowAttrs, true)
-        }
-        let line = CTLineCreateWithAttributedString(mutable)
-        let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-        return (line, width)
-    }
-
-    private static func makeSRGBColor(_ c: (CGFloat, CGFloat, CGFloat, CGFloat)) -> CGColor {
-        CGColor(colorSpace: sRGBSpace, components: [c.0, c.1, c.2, c.3])!
+    private static func arrowColorComponents(isDark: Bool) -> (CGFloat, CGFloat, CGFloat, CGFloat) {
+        isDark ? (1.0, 1.0, 1.0, 0.62) : (0.0, 0.0, 0.0, 0.58)
     }
 
     private static func primaryColorComponents(
@@ -752,142 +920,14 @@ public final class MenuBarBitmapRenderer {
             }
         }
     }
-
-    private static func buildThemeCache(
-        isDark: Bool,
-        labelFont: CTFont,
-        stackedValueFont: CTFont,
-        networkValueFont: CTFont,
-        minimalValueFont: CTFont
-    ) -> ThemeAttributeCache {
-        let labelColor = makeSRGBColor(isDark ? (1.0, 1.0, 1.0, 0.58) : (0.0, 0.0, 0.0, 0.55))
-        let labelDict: [CFString: Any] = [
-            kCTFontAttributeName: labelFont,
-            kCTForegroundColorAttributeName: labelColor,
-            kCTKernAttributeName: NSNumber(value: 0.35)
-        ]
-        let labelAttrs = labelDict as CFDictionary
-
-        var stackedMap: [MenuBarMetricSeverity: CFDictionary] = [:]
-        var minimalMap: [MenuBarMetricSeverity: CFDictionary] = [:]
-        for sev in [MenuBarMetricSeverity.normal, .elevated, .critical] {
-            let color = makeSRGBColor(primaryColorComponents(isDark: isDark, severity: sev))
-            stackedMap[sev] = ([
-                kCTFontAttributeName: stackedValueFont,
-                kCTForegroundColorAttributeName: color
-            ] as [CFString: Any]) as CFDictionary
-            minimalMap[sev] = ([
-                kCTFontAttributeName: minimalValueFont,
-                kCTForegroundColorAttributeName: color
-            ] as [CFString: Any]) as CFDictionary
-        }
-
-        let netPrimaryColor = makeSRGBColor(primaryColorComponents(isDark: isDark, severity: .normal))
-        let arrowMutedColor = makeSRGBColor(isDark ? (1.0, 1.0, 1.0, 0.62) : (0.0, 0.0, 0.0, 0.58))
-
-        let netValueAttrs = ([
-            kCTFontAttributeName: networkValueFont,
-            kCTForegroundColorAttributeName: netPrimaryColor
-        ] as [CFString: Any]) as CFDictionary
-
-        let netArrowAttrs = ([
-            kCTFontAttributeName: networkValueFont,
-            kCTForegroundColorAttributeName: arrowMutedColor
-        ] as [CFString: Any]) as CFDictionary
-
-        let minimalArrowAttrs = ([
-            kCTFontAttributeName: minimalValueFont,
-            kCTForegroundColorAttributeName: arrowMutedColor
-        ] as [CFString: Any]) as CFDictionary
-
-        var cachedLabels: [String: (line: CTLine, width: CGFloat)] = [:]
-        for text in ["CPU", "GPU", "RAM", "TMP", "FAN", "BAT"] {
-            cachedLabels[text] = measureLine(text, attrs: labelAttrs)
-        }
-
-        return ThemeAttributeCache(
-            labelAttrs: labelAttrs,
-            stackedValueAttrs: stackedMap,
-            networkValueAttrs: netValueAttrs,
-            networkArrowAttrs: netArrowAttrs,
-            minimalValueAttrs: minimalMap,
-            minimalArrowAttrs: minimalArrowAttrs,
-            cachedLabels: cachedLabels
-        )
-    }
-}
-
-/// Click-through layer-backed subview inside `NSStatusBarButton` that displays the pre-rendered
-/// Retina `sRGB` `CGImage` directly via `CALayer.contents` without ever touching `NSStatusBarButtonCell`
-/// or triggering `CoreAutoLayout` / `-[NSStatusItem _adjustLength]`.
-@MainActor
-private final class MenuBarDisplayView: NSView {
-    var onAppearanceChanged: (() -> Void)?
-    var onGeometryChanged: (() -> Void)?
-
-    private var lastHeight: CGFloat = 0
-    private var lastScale: CGFloat = 0
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        translatesAutoresizingMaskIntoConstraints = true
-        autoresizingMask = [.width, .height]
-        wantsLayer = true
-        layerContentsRedrawPolicy = .never
-        layer?.contentsGravity = .center
-        layer?.contentsFormat = .RGBA8Uint
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        nil // Forward all mouse events directly to the parent NSStatusBarButton.
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        onAppearanceChanged?()
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        notifyGeometryIfNeeded()
-        onAppearanceChanged?()
-    }
-
-    override func layout() {
-        super.layout()
-        notifyGeometryIfNeeded()
-    }
-
-    private func notifyGeometryIfNeeded() {
-        let h = bounds.height
-        let s = window?.backingScaleFactor ?? 0
-        guard h > 0 else { return }
-        if h != lastHeight || (s > 0 && s != lastScale) {
-            lastHeight = h
-            if s > 0 { lastScale = s }
-            onGeometryChanged?()
-        }
-    }
-
-    func setRenderedImage(_ image: CGImage?, scale: CGFloat) {
-        guard let layer else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layer.contentsScale = scale
-        layer.contents = image
-        CATransaction.commit()
-    }
 }
 
 /// Owns Vane's single native `NSStatusItem` with:
 /// - Fixed/hysteresis-bucketed numeric `statusItem.length` (NEVER `NSStatusItem.variableLength`),
-/// - Zero-AutoLayout direct `CALayer.contents` rendering via `MenuBarBitmapRenderer`,
-/// - Live display-height, backing-scale, and wallpaper appearance tracking,
+/// - Zero-`NSView`-subview direct `CALayer` sublayer rendering on `statusItem.button.layer`
+///   (avoids `NSStatusBarButtonCell`, `CoreAutoLayout`, `_adjustLength`, AND `NSStatusItemReplicantShadowView` bloat),
+/// - Zero-jitter fixed-slot metrics (`0%`..`100%` never shifts by even 0.5pt),
+/// - Live display-height, backing-scale, and wallpaper appearance tracking via KVO,
 /// - Lazy right-click native `NSMenu`.
 @MainActor
 public final class StatusItemController: NSObject {
@@ -919,7 +959,7 @@ public final class StatusItemController: NSObject {
     public var callbacks: Callbacks
     private let statusItem: NSStatusItem
     private let bitmapRenderer: MenuBarBitmapRenderer
-    private var displayView: MenuBarDisplayView?
+    private let contentLayer: CALayer
 
     private var lastAppliedState: MenuBarRenderState?
     private var appliedLength: CGFloat = 0
@@ -935,21 +975,27 @@ public final class StatusItemController: NSObject {
     private var openMenuItem: NSMenuItem?
     private var pinMenuItem: NSMenuItem?
 
-    private nonisolated(unsafe) var themeObserver: NSObjectProtocol?
-    private nonisolated(unsafe) var appearanceObservation: NSKeyValueObservation?
+    private nonisolated(unsafe) var appAppearanceObservation: NSKeyValueObservation?
+    private nonisolated(unsafe) var buttonAppearanceObservation: NSKeyValueObservation?
+    private nonisolated(unsafe) var buttonBoundsObservation: NSKeyValueObservation?
 
     public init(
         callbacks: Callbacks = Callbacks(),
-        appearanceOverride: LaunchAppearanceOverride? = nil
+        appearanceOverride: LaunchAppearanceOverride? = nil,
+        initialSettings: VaneSettings? = nil
     ) {
         self.callbacks = callbacks
         self.appearanceOverride = appearanceOverride
+        self.bitmapRenderer = MenuBarBitmapRenderer()
 
-        // Fixed numeric length from creation — NEVER `NSStatusItem.variableLength`!
-        let initialLength = StatusItemLengthCalculator.minimumLength
+        let initialLength = Self.estimatedInitialLength(for: initialSettings)
         self.statusItem = NSStatusBar.system.statusItem(withLength: initialLength)
         self.appliedLength = initialLength
-        self.bitmapRenderer = MenuBarBitmapRenderer()
+
+        let layer = CALayer()
+        layer.contentsGravity = .center
+        layer.contentsFormat = .RGBA8Uint
+        self.contentLayer = layer
 
         let initialDark = Self.resolveIsDark(for: statusItem.button, override: appearanceOverride)
         self.lastObservedDarkAppearance = initialDark
@@ -963,26 +1009,19 @@ public final class StatusItemController: NSObject {
             button.title = ""
             button.image = nil
             button.toolTip = "Vane System Monitor"
+            button.wantsLayer = true
 
-            let overlay = MenuBarDisplayView(frame: button.bounds)
-            overlay.onAppearanceChanged = { [weak self] in
-                self?.checkAppearanceDidChange()
-            }
-            overlay.onGeometryChanged = { [weak self] in
-                self?.handleGeometryChanged()
-            }
-            button.addSubview(overlay)
-            self.displayView = overlay
+            layer.frame = CGRect(x: 0, y: 0, width: initialLength, height: max(22.0, button.bounds.height))
+            button.layer?.addSublayer(layer)
         }
 
-        startAppearanceObservers()
+        startObservers()
     }
 
     deinit {
-        if let observer = themeObserver {
-            DistributedNotificationCenter.default().removeObserver(observer)
-        }
-        appearanceObservation?.invalidate()
+        appAppearanceObservation?.invalidate()
+        buttonAppearanceObservation?.invalidate()
+        buttonBoundsObservation?.invalidate()
     }
 
     /// Underlying status bar button used to anchor `NSPopover`.
@@ -1002,11 +1041,10 @@ public final class StatusItemController: NSObject {
         refreshContextMenuTitles()
     }
 
-    /// Applies a dirty-checked `MenuBarRenderState` directly to `MenuBarDisplayView`'s `CALayer`
-    /// without mutating `NSStatusBarButtonCell` (eliminating `CoreAutoLayout`, `_adjustLength`,
-    /// `UIFoundation`, and delayed replicant timers on idle ticks).
+    /// Applies a dirty-checked `MenuBarRenderState` directly to `contentLayer` on `statusItem.button.layer`
+    /// without touching `NSStatusBarButtonCell` or adding custom `NSView` subviews.
     public func apply(_ state: MenuBarRenderState) {
-        guard let button = statusItem.button, let displayView else { return }
+        guard let button = statusItem.button else { return }
 
         // Always resolve appearance live from `button.effectiveAppearance` so wallpaper/space
         // transitions never leave stale Dark/Light tinting in the menu bar.
@@ -1036,7 +1074,7 @@ public final class StatusItemController: NSObject {
         appliedHeight = heightPt
         appliedScale = scale
 
-        // 1. Measure structured content width and update quantized length ONLY on bucket crossing.
+        // 1. Measure canonical fixed-slot content width; length changes ONLY when modules/style change.
         let contentWidth = bitmapRenderer.measureContentWidth(for: resolvedState)
         let neededWidth = contentWidth + StatusItemLengthCalculator.horizontalPadding
         let nextLength = StatusItemLengthCalculator.nextLength(
@@ -1046,29 +1084,40 @@ public final class StatusItemController: NSObject {
         if nextLength != appliedLength {
             appliedLength = nextLength
             statusItem.length = nextLength
-            displayView.frame = NSRect(x: 0, y: 0, width: nextLength, height: heightPt)
-        } else if displayView.frame.height != heightPt || displayView.frame.width != appliedLength {
-            displayView.frame = NSRect(x: 0, y: 0, width: appliedLength, height: heightPt)
         }
 
-        // 2. Render crisp Retina sRGB CGImage into reusable CGContext and assign directly to CALayer.contents.
+        // 2. Render crisp Retina CGImage into reusable CGContext and assign directly to contentLayer.
         let cgImage = bitmapRenderer.renderImage(
             state: resolvedState,
             widthPt: appliedLength,
             heightPt: heightPt,
             scale: scale
         )
-        displayView.setRenderedImage(cgImage, scale: scale)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let targetFrame = CGRect(x: 0, y: 0, width: appliedLength, height: heightPt)
+        if contentLayer.frame != targetFrame {
+            contentLayer.frame = targetFrame
+        }
+        if contentLayer.superlayer !== button.layer {
+            button.wantsLayer = true
+            button.layer?.addSublayer(contentLayer)
+        }
+        contentLayer.contentsScale = scale
+        contentLayer.contents = cgImage
+        CATransaction.commit()
     }
 
     /// Removes the status item when shutting down cleanly.
     public func invalidate() {
-        if let observer = themeObserver {
-            DistributedNotificationCenter.default().removeObserver(observer)
-            themeObserver = nil
-        }
-        appearanceObservation?.invalidate()
-        appearanceObservation = nil
+        appAppearanceObservation?.invalidate()
+        appAppearanceObservation = nil
+        buttonAppearanceObservation?.invalidate()
+        buttonAppearanceObservation = nil
+        buttonBoundsObservation?.invalidate()
+        buttonBoundsObservation = nil
+        contentLayer.removeFromSuperlayer()
         NSStatusBar.system.removeStatusItem(statusItem)
     }
 
@@ -1163,28 +1212,38 @@ public final class StatusItemController: NSObject {
 
     // MARK: - Appearance & Display Geometry Observation
 
-    private func startAppearanceObservers() {
-        themeObserver = DistributedNotificationCenter.default().addObserver(
-            forName: NSNotification.Name("AppleInterfaceThemeChangedNotification"),
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.checkAppearanceDidChange()
-            }
-        }
-
-        appearanceObservation = NSApplication.shared.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
+    private func startObservers() {
+        appAppearanceObservation = NSApplication.shared.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     self?.checkAppearanceDidChange()
                 }
             }
         }
+
+        if let button = statusItem.button {
+            buttonAppearanceObservation = button.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        self?.checkAppearanceDidChange()
+                    }
+                }
+            }
+            buttonBoundsObservation = button.observe(\.bounds, options: [.new]) { [weak self] _, _ in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        self?.handleGeometryChanged()
+                    }
+                }
+            }
+        }
     }
 
     private func handleGeometryChanged() {
-        guard let previous = lastAppliedState else { return }
+        guard let previous = lastAppliedState, let button = statusItem.button else { return }
+        let h = max(22.0, button.bounds.height)
+        let s = button.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        guard h != appliedHeight || s != appliedScale else { return }
         appliedHeight = 0
         appliedScale = 0
         apply(previous)
@@ -1199,6 +1258,47 @@ public final class StatusItemController: NSObject {
             apply(previous)
         }
         callbacks.onAppearanceChanged(isDark)
+    }
+
+    private static func estimatedInitialLength(for settings: VaneSettings?) -> CGFloat {
+        guard let s = settings, s.hasAnyMenuBarMetricEnabled else {
+            return StatusItemLengthCalculator.nextLength(
+                neededWidth: 16.0 + StatusItemLengthCalculator.horizontalPadding,
+                currentLength: 0
+            )
+        }
+        // Matches canonical fixed-slot widths (zero font loading at init) so startup avoids resizing.
+        var count = 0
+        var estimatedContent: CGFloat = 0
+        let unitGap: CGFloat
+        let perUnit: CGFloat
+        switch s.menuBarStyle {
+        case .compactText:
+            unitGap = 8.0
+            perUnit = 33.0
+        case .microBars:
+            unitGap = 9.5
+            perUnit = 39.5
+        case .minimal:
+            unitGap = 7.0
+            perUnit = 50.5
+        }
+
+        let toggles = [s.showCPU, s.showGPU, s.showMemory, s.showTemperature, s.showFanRPM, s.showBattery]
+        for enabled in toggles where enabled {
+            if count > 0 { estimatedContent += unitGap }
+            estimatedContent += perUnit
+            count += 1
+        }
+        if s.showNetwork {
+            if count > 0 { estimatedContent += unitGap }
+            estimatedContent += (s.menuBarStyle == .minimal) ? 97.0 : (s.menuBarStyle == .microBars ? 47.5 : 41.0)
+            count += 1
+        }
+        return StatusItemLengthCalculator.nextLength(
+            neededWidth: estimatedContent + StatusItemLengthCalculator.horizontalPadding,
+            currentLength: 0
+        )
     }
 
     private static func resolveIsDark(

@@ -455,13 +455,13 @@ final class RuntimeStateMachineAndRendererTests: XCTestCase {
             }
         }
 
-        // Default Stacked CPU + RAM stays compact (under 76pt total)
+        // Default Stacked CPU + RAM stays compact (under 88pt total with fixed 100% slots)
         let defaultState = renderer.computeState(snapshot: snap, settings: .default, isDarkAppearance: true)
         let defaultLen = StatusItemLengthCalculator.nextLength(
             neededWidth: bitmapRenderer.measureContentWidth(for: defaultState) + StatusItemLengthCalculator.horizontalPadding,
             currentLength: 0
         )
-        XCTAssertLessThanOrEqual(defaultLen, 76.0)
+        XCTAssertLessThanOrEqual(defaultLen, 88.0)
 
         let fallback = MenuBarRenderState(
             text: "",
@@ -474,5 +474,69 @@ final class RuntimeStateMachineAndRendererTests: XCTestCase {
         XCTAssertNotNil(fallbackImg)
         XCTAssertEqual(fallbackImg?.width, 56)
         XCTAssertEqual(fallbackImg?.height, 48)
+    }
+
+    func testFixedSlotWidthsAreBitIdenticalFromZeroToHundredPercentAcrossAllStyles() {
+        let bitmapRenderer = MenuBarBitmapRenderer()
+        let stateRenderer = MenuBarRenderer()
+        let baseSnap = makeSampleSnapshot()
+
+        let styles: [MenuBarDisplayStyle] = [.compactText, .microBars, .minimal]
+        let memoryModes: [MemoryDisplayMode] = [.percentage, .gigabytes]
+        let cpuValues: [Double] = [0.0, 4.0, 9.0, 18.0, 99.0, 100.0]
+
+        for style in styles {
+            for memoryMode in memoryModes {
+                let settings = VaneSettings(
+                    showCPU: true,
+                    showGPU: true,
+                    showMemory: true,
+                    memoryDisplayMode: memoryMode,
+                    showTemperature: true,
+                    showFanRPM: true,
+                    showNetwork: true,
+                    showBattery: true,
+                    menuBarStyle: style
+                )
+
+                var baselineWidth: CGFloat?
+                var baselineLength: CGFloat?
+
+                for (idx, cpuPct) in cpuValues.enumerated() {
+                    var snap = baseSnap
+                    snap.cpu.totalUsagePercent = cpuPct
+                    snap.gpu.deviceUtilizationPercent = cpuPct
+                    snap.memory.usedBytes = UInt64((cpuPct / 100.0) * Double(snap.memory.totalBytes))
+                    snap.thermals.cpuTemperatureCelsius = 30.0 + cpuPct * 0.7 // 30° .. 100°
+                    snap.thermals.fans[0].currentRPM = idx == 0 ? 0 : (Double(idx) * 1100.0)
+                    snap.network.downloadBytesPerSecond = idx == 0 ? 0 : (Double(idx) * 18.5 * 1_048_576)
+                    snap.network.uploadBytesPerSecond = idx == 0 ? 0 : (Double(idx) * 2.1 * 1_048_576)
+                    snap.battery.chargePercent = cpuPct
+
+                    let state = stateRenderer.computeState(snapshot: snap, settings: settings, isDarkAppearance: true)
+                    let width = bitmapRenderer.measureContentWidth(for: state)
+                    let length = StatusItemLengthCalculator.nextLength(
+                        neededWidth: width + StatusItemLengthCalculator.horizontalPadding,
+                        currentLength: baselineLength ?? 0
+                    )
+
+                    if let expectedWidth = baselineWidth, let expectedLength = baselineLength {
+                        XCTAssertEqual(
+                            width,
+                            expectedWidth,
+                            "Content width drifted for style \(style) (\(memoryMode)) at \(cpuPct)%"
+                        )
+                        XCTAssertEqual(
+                            length,
+                            expectedLength,
+                            "Status item length drifted for style \(style) (\(memoryMode)) at \(cpuPct)%"
+                        )
+                    } else {
+                        baselineWidth = width
+                        baselineLength = length
+                    }
+                }
+            }
+        }
     }
 }

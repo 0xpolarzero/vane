@@ -29,6 +29,7 @@ public final class VaneRuntimeController {
     private let coalescedTimer: CoalescedTimer
     private var sleepObserver: WorkspaceSleepObserver?
     private var isStarted: Bool = false
+    private var hasInstalledEditMenu: Bool = false
 
     public init(
         options: LaunchOptions = .default,
@@ -46,7 +47,10 @@ public final class VaneRuntimeController {
             resolvedSettings.launchAtLogin = loginItemManager.isEnabled
         }
 
-        let statusItem = StatusItemController(appearanceOverride: options.appearance)
+        let statusItem = StatusItemController(
+            appearanceOverride: options.appearance,
+            initialSettings: resolvedSettings
+        )
         self.statusItemController = statusItem
 
         let panel = VanePanelController(
@@ -228,7 +232,24 @@ public final class VaneRuntimeController {
         panelController.applyAppearance(appearance)
     }
 
+    private func ensureEditMenuInstalled() {
+        guard !hasInstalledEditMenu else { return }
+        hasInstalledEditMenu = true
+        let mainMenu = NSMenu()
+        let editMenuItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+        NSApp.mainMenu = mainMenu
+    }
+
     private func openFloatingPanelForLaunch() {
+        ensureEditMenuInstalled()
         let tab = options.initialTab?.vaneTab ?? .overview
         panelController.selectTab(tab)
         panelController.showFloatingPanel(centered: true)
@@ -250,6 +271,7 @@ public final class VaneRuntimeController {
     }
 
     private func handleOpenPanel(tab: VaneTab?) {
+        ensureEditMenuInstalled()
         if let tab {
             panelController.selectTab(tab)
         }
@@ -276,6 +298,7 @@ public final class VaneRuntimeController {
         if panelController.isShown {
             panelController.setPinned(!panelController.isPinned)
         } else {
+            ensureEditMenuInstalled()
             let targetTab = panelController.activeTab
             panelController.showFloatingPanel(centered: false)
             let transition = sharedState.withLock { state -> RuntimeTransitionResult in
